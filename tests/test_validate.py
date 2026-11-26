@@ -1,0 +1,111 @@
+from pxr import Sdf, Usd, UsdGeom
+
+from parity.cli import main
+from parity.config import ProjectConfig
+from parity.validate import RULES, Severity, validate
+
+SHOT = "shots/sq01/sh010/sh010.usda"
+BROKEN = "shots/sq01/sh020/sh020.usda"
+
+
+def run(path, **kw):
+    cfg = ProjectConfig.load(path.parents[3] / "parity.toml") if "shots" in str(path) else ProjectConfig()
+    return validate(Usd.Stage.Open(str(path)), cfg, **kw)
+
+
+def test_rule_ids_are_unique_and_documented():
+    validate(Usd.Stage.CreateInMemory())  # registers rules
+    assert len(RULES) >= 35
+    for rid, rule in RULES.items():
+        assert rid[0] in "SNGXMDCKL" and rule.title
+
+
+def test_clean_shot_passes_with_no_warnings(sample_dir):
+    report = run(sample_dir / SHOT)
+    assert report.ok, report.to_text()
+    assert not report.warnings, report.to_text()
+
+
+def test_assets_pass(sample_dir):
+    for asset in ("crate", "door", "lamp", "banner"):
+        report = run(sample_dir / "assets" / f"{asset}.usda")
+        assert report.ok, report.to_text()
+
+
+def test_broken_shot_reports_each_planted_problem(sample_dir):
+    report = run(sample_dir / BROKEN)
+    found = {i.rule for i in report.issues}
+    expected = {"S001", "S002", "S003", "S004", "S005", "N001", "G001", "G002", "G004", "G005", "X001",
+                "M001", "M003", "M004", "M005", "M006", "D001", "D002", "C001", "C004"}
+    assert expected <= found, expected - found
+    assert not report.ok
+    typo = next(i for i in report.issues if i.rule == "D001")
+    assert "did you mean 'game:collision'" in typo.message
+
+
+def test_select_and_ignore(sample_dir):
+    only_m = run(sample_dir / BROKEN, select=["M"])
+    assert only_m.issues and all(i.rule.startswith("M") for i in only_m.issues)
+    no_s = run(sample_dir / BROKEN, ignore=["S"])
+    assert not any(i.rule.startswith("S") for i in no_s.issues)
+
+
+def test_autofix_resolves_fixable_issues(sample):
+    cfg = ProjectConfig.load(sample / "parity.toml")
+    stage = Usd.Stage.Open(str(sample / BROKEN))
+    report = validate(stage, cfg)
+    fixable = {i.rule for i in report.fixable()}
+    assert {"S001", "S002", "S003", "S004", "S005", "G004", "M005"} <= fixable
+    report.apply_fixes()
+    after = validate(stage, cfg)
+    assert not after.fixable()
+    assert not {"S001", "S002", "S003", "S004", "G004", "M005"} & {i.rule for i in after.issues}
+
+
+def test_cli_fix_layer_is_non_destructive(sample):
+    path = sample / BROKEN
+    before = path.read_text()
+    fix_layer = path.with_name("sh020_fixes.usda")
+    code = main(["validate", str(path), "--fix", "--fix-layer", str(fix_layer)])
+    assert code == 1                      # unfixable errors remain
+    assert path.read_text() == before     # artist's file untouched
+    stage = Usd.Stage.Open(str(fix_layer))
+    assert UsdGeom.GetStageMetersPerUnit(stage) == 0.01
+    assert stage.GetDefaultPrim().GetPath() == Sdf.Path("/World")
+    assert stage.GetTimeCodesPerSecond() == 24
+
+
+def test_cli_exit_codes_and_reports(sample_dir, tmp_path):
+    assert main(["validate", str(sample_dir / SHOT), "--html", str(tmp_path / "r.html"),
+                 "--json", str(tmp_path / "r.json")]) == 0
+    assert "PASSED" in (tmp_path / "r.html").read_text()
+    assert main(["validate", str(sample_dir / BROKEN)]) == 1
+
+
+def test_wrong_units_are_an_error_without_autofix(tmp_path):
+    stage = Usd.Stage.CreateNew(str(tmp_path / "m.usda"))
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/World").GetPrim())
+    issues = [i for i in validate(stage).issues if i.rule == "S003"]
+    assert issues and issues[0].severity == Severity.ERROR and issues[0].fix is None
+    assert "100x too big" in issues[0].message
+
+
+def test_subdiv_without_normals_warns_about_hard_edges(tmp_path):
+    stage = Usd.Stage.CreateInMemory()
+    m = UsdGeom.Mesh.Define(stage, "/Mesh")
+    m.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+    m.CreateFaceVertexCountsAttr([3])
+    m.CreateFaceVertexIndicesAttr([0, 1, 2])
+    msg = next(i.message for i in validate(stage).issues if i.rule == "G002")
+    assert "catmullClark" in msg and "hard edges" in msg
+
+
+def test_layer_offset_retimes_asset_animation(sample_dir):
+    """The banner animates on frames 1-48 in its asset file; the shot retimes it
+    with a layer offset, so its samples land in shot frames 1001-1048."""
+    stage = Usd.Stage.Open(str(sample_dir / SHOT))
+    rot = stage.GetPrimAtPath("/World/Set/Banner_01/Rig/Sway").GetAttribute("rotations")
+    samples = rot.GetTimeSamples()
+    assert samples[0] == 1001 and samples[-1] == 1048

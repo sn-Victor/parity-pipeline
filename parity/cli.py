@@ -1,0 +1,265 @@
+"""parity: command-line entry point.
+
+  parity validate SHOT.usda [--fix [--fix-layer FILE]] [--json F] [--html F]
+  parity diff OLD.usda NEW.usda [--json]
+  parity inspect FILE.usda
+  parity bake-shot SHOT.usda [-o shot.json]
+  parity reference FILE.usda [-o DIR] [--size N]
+  parity compare REFERENCE.png CAPTURE.png [--heatmap F] [--max-mean X]
+  parity gpu-check [--size N]
+  parity rules
+  parity sample DIR
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from pxr import Sdf, Usd, UsdGeom
+
+
+def _open(path: str) -> Usd.Stage:
+    stage = Usd.Stage.Open(path)
+    if stage is None:
+        raise SystemExit(f"parity: cannot open {path}")
+    return stage
+
+
+def _config(args, stage_path: str | None = None):
+    from .config import ProjectConfig, find_config
+    if args.config:
+        return ProjectConfig.load(args.config)
+    start = Path(stage_path).resolve().parent if stage_path else None
+    found = find_config(start)
+    return ProjectConfig.load(found) if found else ProjectConfig()
+
+
+# ------------------------------------------------------------------- commands
+def cmd_validate(args) -> int:
+    from .validate import validate
+    stage = _open(args.file)
+    cfg = _config(args, args.file)
+    report = validate(stage, cfg, select=args.select, ignore=args.ignore)
+    print(report.to_text(color=sys.stdout.isatty()))
+    if args.fix and report.fixable():
+        if args.fix_layer:
+            # non-destructive: fixes go into an override layer sublayered on top
+            fix_layer = Sdf.Layer.CreateNew(args.fix_layer)
+            root = stage.GetRootLayer()
+            # stage-level metadata is only read from the root layer, so carry it over
+            for key in ("upAxis", "metersPerUnit", "timeCodesPerSecond", "framesPerSecond",
+                        "startTimeCode", "endTimeCode", "defaultPrim", "customLayerData"):
+                if root.pseudoRoot.HasInfo(key):
+                    fix_layer.pseudoRoot.SetInfo(key, root.pseudoRoot.GetInfo(key))
+            rel = os.path.relpath(root.realPath, Path(args.fix_layer).resolve().parent)
+            fix_layer.subLayerPaths.append(Path(rel).as_posix())
+            stage = Usd.Stage.Open(fix_layer)
+            report = validate(stage, cfg, select=args.select, ignore=args.ignore)
+            stage.SetEditTarget(fix_layer)
+        applied = report.apply_fixes()
+        stage.GetEditTarget().GetLayer().Save()
+        stage.GetRootLayer().Save()
+        print(f"\nApplied {len(applied)} fix(es):")
+        for i in applied:
+            print(f"  {i.rule} {i.path}: {i.fix_description}")
+        report = validate(stage, cfg, select=args.select, ignore=args.ignore)
+        print("\nAfter fixes: " + ("PASSED  " if report.ok else "FAILED  ") + report.summary())
+    if args.json:
+        Path(args.json).write_text(report.to_json())
+    if args.html:
+        Path(args.html).write_text(report.to_html())
+    return 0 if report.ok else 1
+
+
+def cmd_diff(args) -> int:
+    from .diff import changes_json, diff_stages, format_changes
+    changes = diff_stages(_open(args.old), _open(args.new), tol=args.tolerance)
+    print(changes_json(changes) if args.json else format_changes(changes))
+    return 0
+
+
+def cmd_inspect(args) -> int:
+    from .cameras import shot_info
+    from .gamedata import read_game_data
+    from .materials import bound_material, read_material
+    stage = _open(args.file)
+    print(f"{args.file}\n  upAxis={UsdGeom.GetStageUpAxis(stage)}  metersPerUnit={UsdGeom.GetStageMetersPerUnit(stage)}"
+          f"  fps={stage.GetTimeCodesPerSecond():g}  range={stage.GetStartTimeCode():g}-{stage.GetEndTimeCode():g}")
+    if stage.GetRootLayer().customLayerData:
+        info = shot_info(stage)
+        print(f"  shot={info.name} sequence={info.sequence} camera={info.camera}")
+    for prim in stage.Traverse():
+        depth = len(prim.GetPath().GetPrefixes()) - 1
+        bits = [prim.GetTypeName() or "-"]
+        if prim.IsA(UsdGeom.Mesh):
+            mat = bound_material(prim)
+            if mat:
+                pm = read_material(mat)
+                bits.append(f"mat={mat.GetPath().name}({pm.get('shadingModel') if pm else '?'})")
+        data = read_game_data(prim)
+        if data:
+            bits.append(" ".join(f"{k.split(':', 1)[1]}={v}" for k, v in data.items()))
+        print("  " + "  " * depth + f"{prim.GetName()}  [{'  '.join(bits)}]")
+    return 0
+
+
+def cmd_bake_shot(args) -> int:
+    from .cameras import bake_shot
+    data = bake_shot(_open(args.file))
+    text = json.dumps(data, indent=1)
+    if args.output:
+        Path(args.output).write_text(text)
+        print(f"wrote {args.output}: {len(data['frames'])} frames of {data['camera']}")
+    else:
+        print(text)
+    return 0
+
+
+def _materials_in(stage):
+    from pxr import UsdShade
+    from .materials import read_material
+    seen = set()
+    for prim in stage.Traverse():
+        if prim.IsA(UsdShade.Material) and prim.GetName() not in seen:
+            pm = read_material(UsdShade.Material(prim))
+            if pm is not None:
+                seen.add(prim.GetName())  # referenced assets repeat their materials
+                yield pm
+
+
+def cmd_reference(args) -> int:
+    from .lighting import read_rig
+    from .shading.reference import contact_sheet, render_ball, save_png
+    stage = _open(args.file)
+    rig = read_rig(stage)
+    up = UsdGeom.GetStageUpAxis(stage)
+    out = Path(args.output)
+    images, names = [], []
+    for pm in _materials_in(stage):
+        img = render_ball(pm, rig, args.size, up)
+        save_png(img, out / f"{pm.name}.png")
+        images.append(img)
+        names.append(pm.name)
+        print(f"rendered {out / (pm.name + '.png')}")
+    if images:
+        save_png(contact_sheet(images), out / "contact_sheet.png")
+        print(f"rendered {out / 'contact_sheet.png'}  ({', '.join(names)})")
+    return 0
+
+
+def cmd_compare(args) -> int:
+    from .shading.compare import ball_mask, compare, heatmap
+    from .shading.reference import load_png, save_png
+    ref, cap = load_png(args.reference), load_png(args.capture)
+    mask = ball_mask(ref.shape[0]) if args.mask_ball else None
+    result = compare(ref, cap, args.max_mean, args.max_p99, mask=mask)
+    print(result.summary())
+    if args.heatmap:
+        save_png(heatmap(result.de_map), args.heatmap)
+        print(f"heatmap: {args.heatmap}")
+    if args.json:
+        Path(args.json).write_text(json.dumps(result.as_dict(), indent=2))
+    return 0 if result.passed else 1
+
+
+def cmd_gpu_check(args) -> int:
+    """Render the material library with the generated GLSL and compare against
+    the NumPy reference: proves the shader the DCCs run matches the spec."""
+    from .materials import ParityMaterial
+    from .shading.compare import compare
+    from .shading.reference import render_ball, to_uint8
+    from .shading.webgl import WebGLRenderer
+    from .testdata import MATERIAL_LIBRARY
+    ok = True
+    with WebGLRenderer() as gl:
+        for name, values in MATERIAL_LIBRARY.items():
+            pm = ParityMaterial(name, dict(values))
+            r = compare(to_uint8(render_ball(pm, size=args.size)), gl.render_ball(pm, size=args.size))
+            ok &= r.passed
+            print(f"{name:14} {r.summary()}")
+    return 0 if ok else 1
+
+
+def cmd_rules(args) -> int:
+    from .validate import iter_rules
+    for r in iter_rules():
+        print(f"{r.id}  {str(r.severity):7}  {r.category:9}  {r.title}")
+    return 0
+
+
+def cmd_sample(args) -> int:
+    from .sample import build_sample
+    paths = build_sample(args.output)
+    for k, v in paths.items():
+        print(f"{k:7} {v}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="parity", description="Maya -> USD -> Unreal parity pipeline tools")
+    ap.add_argument("--config", help="parity.toml (default: search upward from the file)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("validate", help="check a USD file is ready for Unreal")
+    p.add_argument("file")
+    p.add_argument("--fix", action="store_true", help="apply automatic fixes")
+    p.add_argument("--fix-layer", help="write fixes to this new override layer instead of the file")
+    p.add_argument("--select", nargs="*", help="only these rule ids/prefixes (e.g. M S004)")
+    p.add_argument("--ignore", nargs="*", help="skip these rule ids/prefixes")
+    p.add_argument("--json")
+    p.add_argument("--html")
+    p.set_defaults(fn=cmd_validate)
+
+    p = sub.add_parser("diff", help="semantic diff of two stages")
+    p.add_argument("old")
+    p.add_argument("new")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--tolerance", type=float, default=1e-5)
+    p.set_defaults(fn=cmd_diff)
+
+    p = sub.add_parser("inspect", help="print the prim tree with materials and game data")
+    p.add_argument("file")
+    p.set_defaults(fn=cmd_inspect)
+
+    p = sub.add_parser("bake-shot", help="bake the shot camera to per-frame Unreal Cine Camera data")
+    p.add_argument("file")
+    p.add_argument("-o", "--output")
+    p.set_defaults(fn=cmd_bake_shot)
+
+    p = sub.add_parser("reference", help="render golden material balls for every Parity material")
+    p.add_argument("file")
+    p.add_argument("-o", "--output", default="reference")
+    p.add_argument("--size", type=int, default=256)
+    p.set_defaults(fn=cmd_reference)
+
+    p = sub.add_parser("compare", help="perceptual diff of a capture against a reference")
+    p.add_argument("reference")
+    p.add_argument("capture")
+    p.add_argument("--heatmap")
+    p.add_argument("--json")
+    p.add_argument("--max-mean", type=float, default=1.0, help="max mean ΔE2000 (default 1.0)")
+    p.add_argument("--max-p99", type=float, default=3.0, help="max 99th percentile ΔE2000 (default 3.0)")
+    p.add_argument("--mask-ball", action="store_true",
+                   help="only compare the ball interior (ignores silhouette tessellation/AA)")
+    p.set_defaults(fn=cmd_compare)
+
+    p = sub.add_parser("gpu-check", help="verify the generated GLSL matches the reference (headless WebGL2)")
+    p.add_argument("--size", type=int, default=128)
+    p.set_defaults(fn=cmd_gpu_check)
+
+    p = sub.add_parser("rules", help="list validation rules")
+    p.set_defaults(fn=cmd_rules)
+
+    p = sub.add_parser("sample", help="write the sample assets and shots")
+    p.add_argument("output")
+    p.set_defaults(fn=cmd_sample)
+
+    args = ap.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

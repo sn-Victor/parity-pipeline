@@ -1,0 +1,25 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          sudo apt-get update && sudo apt-get install -y glslang-tools
+          pip install -e ".[dev]"
+          python -m playwright install --with-deps chromium
+      - name: Shaders are generated and compile (GLSL 4.1, GLSL ES 3.0, HLSL)
+        run: |
+          python shaders/build_shaders.py --check
+          git diff --exit-code shaders/build
+      - name: Tests (core, validator, GPU shader parity, DCC import smoke tests)
+        run: pytest -q
+      - name: Sample shot validates
+        run: |
+          parity sample /tmp/demo
+          parity validate /tmp/demo/shots/sq01/sh010/sh010.usda
