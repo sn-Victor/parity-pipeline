@@ -15,6 +15,7 @@ Modules
   lighting    rig -> MPC + directional light + manual exposure
   cinematics  shot camera -> Level Sequence (Cine Camera, lens, focus, camera cut), master sequence
   importer    the end-to-end shot import
+  verify      check the level against the file's manifest (run at the end of every import)
   lookdev     capture the material ball for parity comparison
 """
 from __future__ import annotations
@@ -38,3 +39,9 @@ def build_masters(force: bool = False):
 def import_shot(usd_path: str, **kwargs):
     from . import importer
     return importer.import_shot(usd_path, **kwargs)
+
+
+def verify_level(usd_path: str, **kwargs):
+    """Check the current level against what usd_path should have given it."""
+    from . import verify
+    return verify.verify_level(usd_path, **kwargs)

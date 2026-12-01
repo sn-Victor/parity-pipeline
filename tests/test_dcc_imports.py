@@ -5,6 +5,7 @@ syntax errors, bad imports and references to things the core doesn't export,
 so DCC code can't silently rot in CI.
 """
 import importlib
+import json
 import sys
 import types
 from pathlib import Path
@@ -19,7 +20,7 @@ MAYA_MODULES = ["parity_maya", "parity_maya.shader", "parity_maya.rig", "parity_
 UNREAL_MODULES = ["parity_unreal", "parity_unreal.compat", "parity_unreal.textures", "parity_unreal.masters",
                   "parity_unreal.materials", "parity_unreal.gameplay", "parity_unreal.lighting",
                   "parity_unreal.cinematics", "parity_unreal.importer", "parity_unreal.lookdev",
-                  "parity_unreal.menu"]
+                  "parity_unreal.verify", "parity_unreal.menu"]
 
 
 BLENDER_MODULES = ["parity_blender", "parity_blender.props", "parity_blender.gamedata", "parity_blender.materials",
@@ -162,3 +163,24 @@ def test_maya_importer_dag_paths(isolated_modules):
     # GeomSubset faces are assigned as runs, not one component per face
     assert importer.face_ranges([7, 0, 1, 2, 5, 8]) == ["f[0:2]", "f[5]", "f[7:8]"]
     assert importer.face_ranges([]) == []
+
+
+def test_unreal_level_check_compares_what_the_level_can_hold(sample_dir, isolated_modules):
+    """parity_unreal.verify: the manifest view checked against the level after
+    import, and the diff it reports (actor reading itself needs Unreal)."""
+    sys.modules["unreal"] = mock.MagicMock()
+    sys.path.insert(0, str(ROOT / "unreal" / "Python"))
+    verify = importlib.import_module("parity_unreal.verify")
+    from pxr import Usd
+    from parity.manifest import build_manifest, diff_manifests
+    manifest = build_manifest(Usd.Stage.Open(str(sample_dir / "assets" / "crate.usda")), include_shot=False)
+    view = verify.expected_view(manifest)
+    crate = next(a for a in view["actors"].values() if "bounds_cm" in a)
+    assert set(crate) >= {"location", "rotation", "scale", "bounds_cm", "materials"}
+    assert all(m.startswith("MI_") for m in crate["materials"])
+    assert not any("Light" in a.get("type", "") for a in view["actors"].values())
+    level = json.loads(json.dumps(view))                         # a level that matches...
+    assert diff_manifests(view, level) == []
+    path = next(p for p, a in level["actors"].items() if "bounds_cm" in a)
+    level["actors"][path]["scale"] = [100.0, 100.0, 100.0]        # ...and one with a scaled actor
+    assert any("scale" in d for d in diff_manifests(view, level))

@@ -25,8 +25,13 @@ def master_for(pm: ParityMaterial, cfg: ProjectConfig):
     return master
 
 
+def instance_name(material_name: str) -> str:
+    """The Material Instance asset a contract material becomes."""
+    return material_name if material_name.startswith("MI_") else f"MI_{material_name}"
+
+
 def create_instance(pm: ParityMaterial, folder: str, texture_folder: str, cfg: ProjectConfig):
-    name = pm.name if pm.name.startswith("MI_") else f"MI_{pm.name}"
+    name = instance_name(pm.name)
     mi, _ = get_or_create(name, folder, unreal.MaterialInstanceConstant,
                           unreal.MaterialInstanceConstantFactoryNew())
     MEL.set_material_instance_parent(mi, master_for(pm, cfg))

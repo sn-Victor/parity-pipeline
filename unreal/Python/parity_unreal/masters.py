@@ -85,8 +85,17 @@ def _inputs(g: _Graph):
     rough = g.mul(g.scalar("roughness"), "", orm_tex, "G")
     metal = g.mul(g.scalar("metallic"), "", orm_tex, "B")
     emissive = g.mul(g.mul(g.vector("emissiveColor"), "", g.scalar("emissiveIntensity"), ""), "", emi_tex, "RGB")
+    # the contract: opacity multiplies the base colour texture's alpha (cut-outs, glass)
+    opacity = g.mul(g.scalar("opacity"), "", base_tex, "A")
     return dict(base=base, rough=rough, metal=metal, ao=(orm_tex, "R"), normal=nrm_tex,
-                specular=g.scalar("specular"), emissive=emissive)
+                specular=g.scalar("specular"), emissive=emissive, opacity=opacity)
+
+
+def _connect_opacity(g: _Graph, i: dict) -> None:
+    """Used by masked and translucent instances (their blend mode override);
+    opaque ones ignore it."""
+    g.connect(i["opacity"], "", unreal.MaterialProperty.MP_OPACITY)
+    g.connect(i["opacity"], "", unreal.MaterialProperty.MP_OPACITY_MASK)
 
 
 def build_lit(folder: str, force=False):
@@ -104,6 +113,7 @@ def build_lit(folder: str, force=False):
     g.connect(i["ao"][0], i["ao"][1], P.MP_AMBIENT_OCCLUSION)
     g.connect(i["normal"], "RGB", P.MP_NORMAL)
     g.connect(i["emissive"], "", P.MP_EMISSIVE_COLOR)
+    _connect_opacity(g, i)
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log(f"built {mat.get_path_name()}")
@@ -182,6 +192,7 @@ def build_stylized(folder: str, mpc, force=False):
     for name, (expr, out) in sources.items():
         MEL.connect_material_expressions(expr, out, custom, name)
     g.connect(custom, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    _connect_opacity(g, i)
     MEL.recompile_material(mat)
     EAL.save_loaded_asset(mat)
     log(f"built {mat.get_path_name()}")

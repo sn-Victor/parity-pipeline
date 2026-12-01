@@ -22,7 +22,7 @@ from parity.config import ProjectConfig, find_config
 from parity.materials import read_material
 from parity.validate import validate
 
-from . import cinematics, gameplay, lighting, materials
+from . import cinematics, gameplay, lighting, materials, verify
 from .compat import EAL, asset_tools, log, set_props, warn
 
 
@@ -87,6 +87,9 @@ def import_shot(usd_path: str, dest: str | None = None, force: bool = False,
             except RuntimeError as exc:
                 warn(str(exc))
 
+    # 1:1 check: does the level now hold what the file says Unreal should get?
+    problems = verify.verify_stage(stage, cfg)
+    result["verify"] = "level matches the file" if not problems else f"{len(problems)} difference(s), see the log"
     unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).save_current_level()
     EAL.save_directory(dest, only_if_is_dirty=True, recursive=True)
     log(f"import finished: {result}")
