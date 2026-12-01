@@ -12,6 +12,8 @@ The shading library is written once, in the subset of syntax HLSL and GLSL share
 
 Why WebGL? It is a real shader compiler and rasteriser that runs headless in CI with no GPU or licence, and it executes the same library text the DCCs get.
 
+The same rule covers the glue around the library. Blender's gpu module declares a shader's interface (uniform buffers, vertex inputs, varyings, samplers) from Python, which invites a hand-kept copy. Instead the generator writes the interface into the generated file next to the code. The add-on builds its `GPUShaderCreateInfo` and packs its uniform buffers from that file, and the glslang check in CI compiles exactly those declarations.
+
 ## 3. Be honest about where 1:1 is possible
 - **Stylized:** exact. The same code runs in both apps, lit by the same rig values.
 - **Lit:** Unreal does the lighting (shadows, GI, skylight, reflections). The viewport reimplements Default Lit's BRDF with analytic ambient. The surface response matches; the light arriving at the surface cannot without running the engine. The look-dev capture turns that residual into a measured number (ΔE2000) instead of a vague "close enough".
@@ -31,8 +33,24 @@ Axis, unit, rotator and lens conversion live in `parity.convert` with no NumPy. 
 ## 7. Shots are layered by department
 `sh010.usda` sublayers `lighting`, `anim` and `layout` (strongest first). Each department exports its own layer and nobody overwrites anyone else. Assets animate from frame 1, and a shot retimes them with `Sdf.LayerOffset` rather than re-baking. The validator caught exactly this mistake (an asset's samples outside the shot range) while the sample data was being built.
 
+## 8. One publish step for every DCC
+A second DCC doubles the places where the contract can drift. If Maya and Blender each authored materials, game data and shot metadata themselves, "identical in Unreal" would depend on two implementations agreeing forever. So the authoring lives once, in `parity.publish.post_process`. A DCC package does three things: run its own USD exporter for geometry, skeletons and animation; remove what that exporter adds that isn't scene data (Blender's material scope, its copy of the sun); and describe what the artist authored as plain data (`PublishSpec`: materials, bindings, game data, camera, and the rig with the up axis of the world it was read in). Exporter workarounds stay in the package that needs them, so the spec describes the scene and nothing else. Everything with an opinion about the contract is shared code.
+
+The same reasoning gives game data a canonical form. Maya's panel writes every field it shows, while a Blender property group always has every field. Dropping schema defaults (`gamedata.canonical`) means "unset" and "default" are the same thing on the way to Unreal, and two panels that look different produce the same attributes.
+
+## 9. Bake unit and axis changes, never wrap them
+Blender is Z-up in metres; the project (like Maya and Unreal's importer defaults) is Y-up in centimetres. The tempting fix, and the one Blender's own exporter uses, is a correction transform on the root prims: `rotate(-90) scale(100)`. It renders correctly, so it looks done. But Unreal then makes static meshes in the original units and puts the scale on the actors. Collision, physics mass, Nanite fallback sizes and the scale of spawned Blueprints are all wrong, and a Blender asset referenced from a Maya layout is 100× too small, because USD references don't convert units.
+
+`parity.rebase` conjugates every transform by the change of basis and moves the scale into the data itself: points, normals, extents, camera lens values in scene units, light sizes, skeleton bind/rest transforms and animation. Cameras and lights keep their local frame (they look down -Z in every convention), so their transforms are pre-multiplied by the axis rotation instead. Exporters can then work in their native convention and still hand over data identical to a native Maya file. The validator gets a real fix for S002/S003 out of it (before, metadata-only changes were refused because they wouldn't rescale anything), and X003 flags files that still carry a root correction.
+
+## 10. Define 1:1 as "what Unreal receives", and test that
+Comparing USD files directly can't tell you whether two exports are equivalent. Different exporters legitimately write different op orders, precisions, attribute sets and units. The question that matters is whether Unreal ends up with the same actors, meshes, materials, game data, lights and camera. `parity.manifest` answers it by computing the import result in Unreal's units with the same `parity.convert` code the Unreal package uses. `parity match` compares two manifests with tolerances suited to each quantity (0.05 cm, 0.05° compared as orientations so gimbal-equivalent Rotators match, relative 1e-3 elsewhere).
+
+It is also what makes the Blender side testable without Unreal or Maya. The in-Blender tests compare a Blender export against the same scene written by hand in Maya's conventions, and Maya-authored assets against their Blender round trip.
+
 ## Next steps
-- Run and harden the Maya and Unreal packages inside the applications (see the README's testing table).
+- Run and harden the Maya and Unreal packages inside the applications (see the README's testing table). The Blender add-on has been run in Blender; the Maya exporter now goes through the same `parity.publish` code, which narrows what remains untested there.
+- After import, have the Unreal package check the level against the manifest (actor transforms, tags, collision), closing the loop from "the file is right" to "the level is right".
 - A C++ `FUsdSchemaTranslator` for `game:*`, so Unreal's live USD Stage actor applies game data without a post-import pass.
 - Live sync: watch the USD layers and re-run the importer incrementally on save.
 - Round trip: write in-engine layout changes back to an override layer.

@@ -1,11 +1,12 @@
-# Parity: a Maya → USD → Unreal pipeline where the viewport matches the game
+# Parity: a Maya / Blender → USD → Unreal pipeline where the viewport matches the game
 
 Most DCC-to-engine pipelines move **geometry** and hope the look survives. Parity moves **meaning**:
 
-- **Appearance.** One shading library is compiled into the Maya viewport shader, the Unreal material and a reference renderer, so a material looks the same in Maya as in-game. Automated GPU tests check this.
-- **Game data.** Collision, Nanite, LOD groups, tags, physics, Blueprints and spawn points are authored in Maya, carried as typed USD attributes, and become real Unreal data on import.
+- **Appearance.** One shading library is compiled into the Maya viewport shader, Blender's viewport (a "Parity" render engine), the Unreal material and a reference renderer, so a material looks the same in Maya and Blender as in-game. Automated GPU tests check this.
+- **Game data.** Collision, Nanite, LOD groups, tags, physics, Blueprints and spawn points are authored in Maya or Blender, carried as typed USD attributes, and become real Unreal data on import.
+- **Two DCCs, one contract.** Maya and Blender share a single publish step, so the same scene authored in either gives Unreal *identical* data. `parity match` proves it on any two files, and files move Maya ↔ Blender in both directions.
 - **Cinematics.** The shot camera, lens, focus pulls and frame range bake into a Level Sequence. A layered shot structure (layout / anim / lighting) keeps departments from overwriting each other.
-- **Validation.** 37 rules catch what usually breaks between Maya and Unreal *before* import. They run with the same code in Maya, in Unreal and in CI, and many can fix the problem automatically and non-destructively.
+- **Validation.** 38 rules catch what usually breaks between a DCC and Unreal *before* import. They run with the same code in Maya, Blender, Unreal and CI, and many can fix the problem automatically and non-destructively.
 
 ![Material library rendered by the reference renderer](docs/images/material_library.png)
 
@@ -18,15 +19,20 @@ Most DCC-to-engine pipelines move **geometry** and hope the look survives. Parit
 ```
                     shaders/src/parity_brdf.hlsli      ← the one shading model
                      │ build_shaders.py
-     ┌───────────────┼──────────────────────────┬─────────────────────────┐
-     ▼               ▼                          ▼                         ▼
- Maya VP2.0      Unreal Custom node        WebGL2 test harness     parity/shading/brdf.py
- (OGSFX/GLSL)    (HLSL, M_Parity_Stylized)  (GLSL ES, headless)      (NumPy reference)
-     │                                          └──── compared pixel-for-pixel in CI ───┘
-     │
- Maya: artist authors material + game_* attrs + rig + camera
-     │  parity_maya.export  (mayaUSD + post-process + validate)
-     ▼
+     ┌───────────────┬───────────────┼──────────────────────────┬─────────────────────────┐
+     ▼               ▼               ▼                          ▼                         ▼
+ Maya VP2.0     Blender viewport  Unreal Custom node        WebGL2 test harness     parity/shading/brdf.py
+ (OGSFX/GLSL)   (GLSL, any GPU    (HLSL, M_Parity_Stylized)  (GLSL ES, headless)      (NumPy reference)
+     │           backend)                                       └── compared with ΔE2000 in CI ──┘
+     │               │
+ Maya: material,  Blender: material, game data panel, Parity sun, camera
+ game_* attrs,       │  parity_blender.export (native USD export)
+ rig, camera         │
+     │  parity_maya.export (mayaUSD)
+     └───────┬───────┘
+             ▼  parity.publish: ONE post-process for every DCC
+                rebase to project units/axes · contract · canonical game data · shot · rig
+             ▼  (validate · `parity match maya.usda blender.usda` → identical for Unreal)
  USD shot ── sh010.usda ─┬─ lighting.usda   UsdLux sun + hemisphere rig (parity:*)
                          ├─ anim.usda       camera, animation (UsdGeom, UsdSkel)
                          └─ layout.usda     references to assets, game:* data
@@ -43,10 +49,10 @@ A Parity material is a `UsdShade.Material` with **two** networks:
 
 | Output | Network | Who reads it |
 |---|---|---|
-| `outputs:parity:surface` | `ParityContract` shader (`info:id = ParityMaterial_v1`) holding the exact shading parameters | Maya, Unreal, reference renderer: the 1:1 path |
+| `outputs:parity:surface` | `ParityContract` shader (`info:id = ParityMaterial_v1`) holding the exact shading parameters | Maya, Blender, Unreal, reference renderer: the 1:1 path |
 | `outputs:surface` | `UsdPreviewSurface` + `UsdUVTexture` network, using texture `scale`/`bias` so the scalars still multiply the maps | usdview, Houdini, any other USD tool: best effort |
 
-Parameter names are identical everywhere: USD input, Maya shader uniform, Unreal material parameter. So moving a material between packages is a copy, not a translation.
+Parameter names are identical everywhere: USD input, Maya shader uniform, Blender material property (`mat.parity.baseColor`), Unreal material parameter. So moving a material between packages is a copy, not a translation. Blender materials that aren't Parity materials still export: their Principled BSDF is converted (its conventions line up with Unreal's: Specular IOR Level 0.5 at IOR 1.5 is F0 = 0.04 = 0.08 × 0.5).
 
 ### Two shading models, two honesty levels
 - **Stylized** (`M_Parity_Stylized`): Unreal runs the *generated HLSL* from the same library the Maya viewport runs as GLSL, lit from `MPC_ParityLighting`. This is exactly 1:1 apart from the engine tonemapper.
@@ -63,7 +69,34 @@ Parameter names are identical everywhere: USD input, Maya shader uniform, Unreal
 | `game:bp:<Property>` | sets an Instance Editable Blueprint variable (`game:bp:OpenAngle = 95`) |
 | `game:spawnPoint` = player / enemy / item / objective | `PlayerStart` or a tagged `TargetPoint` |
 
-In Maya these are plain attributes (`game_collision`, `game_bp_OpenAngle`), edited in a **Parity › Game Data** panel.
+In Maya these are plain attributes (`game_collision`, `game_bp_OpenAngle`), edited in a **Parity › Game Data** panel. In Blender they are object properties with the same fields (Object properties › **Parity Game Data**, or the **Parity** sidebar tab), with typed Blueprint overrides (float / int / bool / string / vector). Both DCCs write game data in one canonical form, with schema defaults dropped (`parity.gamedata.canonical`), so the same tagging produces the same USD whichever panel it came from.
+
+---
+
+## Proof that Blender and Maya hand Unreal the same data
+
+"1:1" is defined by a **manifest**: what Unreal will receive, in Unreal's own units and axes. That covers every actor's transform (cm, Rotator, scale), mesh size in cm, triangle count and material slots, game data, resolved material parameters and their master, the lighting rig, and the baked Cine Camera. Two exports give Unreal the same data exactly when their manifests match, whatever DCC, exporter, up axis or units produced them:
+
+```
+$ parity match exports/crate_maya.usda exports/crate_blender.usda
+MATCH: ... give Unreal the same actors, materials, game data, lighting and camera
+```
+
+Two things make this hold by construction rather than by luck:
+
+- **One publish step.** `parity.publish.post_process` authors the contract, game data, shot metadata and rig for *every* DCC. The Maya and Blender exporters only tidy up after their own USD exporter and translate their scene into a `PublishSpec`.
+- **Baking, not wrapping.** Blender works Z-up in metres. Its own USD exporter "converts" by putting `rotate(-90) scale(100)` on the root prims, which looks right in a viewer. But Unreal then imports meshes 100× too small on actors scaled by 100, which breaks collision, physics mass and Blueprint spawn scale. `parity.rebase` bakes the change into points, normals, transforms, cameras, lights and skeletons instead, so a Blender export is indistinguishable from a Maya one. The validator flags the wrapped form (X003), and the S002/S003 autofixes use the same rebase.
+
+`blender/tests/run_blender_tests.py` runs inside Blender (4.5 LTS and 5.3, headless) and checks:
+
+| Check | Result |
+|---|---|
+| A Blender scene (hierarchy, multi-material mesh, game data, Blueprint overrides, spawn point, animated camera with DOF, rig) exports to the **same manifest as the same scene built by hand Maya-style** (Y-up, cm, TRS ops; not via `rebase`) | match |
+| The sample's Maya-authored assets (crate, door, lamp) imported into Blender and exported again | match, for every asset |
+| Blender → USD → Blender → USD | lossless, shot camera included |
+| The viewport shader on Blender's GPU vs the NumPy reference, 9 library materials | worst max ΔE2000 1.23 (OpenGL and Vulkan) |
+| F12 render through Blender's colour management | mean ΔE2000 0.28 |
+| The interactive viewport (Rendered shading, Parity engine, screenshot), `run_viewport_test.py` | mean ΔE2000 0.33 (4.5) / 0.40 (5.3) |
 
 ---
 
@@ -75,9 +108,9 @@ In Maya these are plain attributes (`game_collision`, `game_bp_OpenAngle`), edit
 
 *Left: NumPy reference. Middle: generated GLSL on the GPU. Right: ΔE2000 heatmap, scaled so that 0.5 ΔE (well below what the eye can see) would show bright. It is black because the largest difference across all nine library materials is 1/255, i.e. rounding.*
 
-All targets are also compiled in CI with glslang: desktop GLSL 4.1 (Maya core profile), GLSL ES 3.0 and HLSL.
+All targets are also compiled in CI with glslang: desktop GLSL 4.1 (Maya core profile), GLSL ES 3.0, HLSL, and the Blender shader as GLSL 4.3 with the interface Blender's `GPUShaderCreateInfo` declares.
 
-For the DCCs themselves there are look-dev captures. They render the same material-ball scene in Maya (`parity_maya.lookdev.check_material`) or Unreal (`parity_unreal.lookdev.capture_material`), and `parity compare … --mask-ball` reports ΔE2000, SSIM and PSNR with a heatmap.
+For the DCCs themselves there are look-dev captures. They render the same material-ball scene in Maya (`parity_maya.lookdev.check_material`), Blender (`parity_blender.lookdev.check_material`, or **Look-dev Check** in the sidebar) or Unreal (`parity_unreal.lookdev.capture_material`), and `parity compare … --mask-ball` reports ΔE2000, SSIM and PSNR with a heatmap.
 
 ## Validation
 
@@ -87,9 +120,9 @@ $ parity validate shots/sq01/sh020/sh020.usda --fix --fix-layer sh020_fixes.usda
 
 ![Validation report](docs/images/validation_report.png)
 
-37 rules in 9 groups: stage (units, axis, fps, range, composition) · naming · geometry (UVs, normals vs. subdivision, budgets, topology) · transforms (mirroring, non-uniform scale on gameplay actors) · materials (contract, ranges, missing textures, colour spaces, PBR plausibility) · game data (unknown attributes with typo suggestions, values, types) · cameras (shot camera, lens, clipping, sub-frame keys, range) · skeletons (joint budget, skin weights, animation targets) · lighting.
+38 rules in 9 groups: stage (units, axis, fps, range, composition) · naming · geometry (UVs, normals vs. subdivision, budgets, topology) · transforms (mirroring, non-uniform scale on gameplay actors, unit conversion left as a root scale) · materials (contract, ranges, missing textures, colour spaces, PBR plausibility) · game data (unknown attributes with typo suggestions, values, types) · cameras (shot camera, lens, clipping, sub-frame keys, range) · skeletons (joint budget, skin weights, animation targets) · lighting.
 
-`--fix-layer` writes the fixes into a new layer that sublayers the original, so **the artist's file is never touched**. `parity rules` lists every rule.
+`--fix-layer` writes the fixes into a new layer that sublayers the original, so **the artist's file is never touched**. That includes the units/axis fix: a Z-up metre file gets rebased in the override layer, and `parity match original.usda fixes.usda` confirms Unreal sees the same scene. `parity rules` lists every rule.
 
 ## CLI
 
@@ -99,6 +132,9 @@ parity sample demo                                        # assets, textures, a 
 parity validate demo/shots/sq01/sh010/sh010.usda          # exit 1 on errors: use as a CI or publish gate
 parity inspect  demo/shots/sq01/sh010/sh010.usda          # prim tree with materials and game data
 parity diff     old.usda new.usda                         # semantic diff: keys, values, bindings, prims
+parity manifest demo/assets/door.usda                     # what Unreal will receive (JSON, Unreal units)
+parity match    door_maya.usda door_blender.usda          # exit 1 unless Unreal would get identical data
+parity rebase   blender_raw.usda -o fixed.usda            # bake a new up axis / units into a copy
 parity bake-shot demo/shots/sq01/sh010/sh010.usda -o cam.json   # per-frame Unreal Cine Camera data
 parity reference demo/shots/sq01/sh010/sh010.usda -o ref  # golden material balls + contact sheet
 parity compare ref/MI_Crate.png capture.png --mask-ball --heatmap diff.png
@@ -112,7 +148,24 @@ pytest
 2. Put `maya/parity.mod` on `MAYA_MODULE_PATH` (it adds `maya/` and the repo root to `PYTHONPATH`), and append `maya/userSetup.py` to yours. A **Parity** menu appears.
 3. **Create Lighting Rig**, then **Create Parity Material on Selection**. Work in Viewport 2.0 with colour management set to Raw for these shaders (they output display-ready sRGB).
 4. Tag objects in **Game Data…** and use **Export Selection to USD…**, which runs the validator and writes `<file>.parity.html`.
-5. Look-dev checks need `mayapy -m pip install numpy pillow`.
+5. **Import Parity USD…** brings in files from Blender (or anywhere) with their materials, game data, rig and shot.
+6. Look-dev checks need `mayapy -m pip install numpy pillow`.
+
+## Blender setup (4.2+; tested on 4.5 LTS and 5.3)
+1. *Preferences › File Paths › Script Directories*: add `<repo>/blender`, restart, and enable **Parity** under Add-ons. Blender ships `pxr` and NumPy, so there's nothing to install.
+2. **Parity** sidebar tab (N) › **Create Lighting Rig**. It adds the Parity sun and sets the view transform to *Standard*, Blender's equivalent of Maya's Raw colour management for the shader. Set *Render Engine* to **Parity** and use Rendered shading: the viewport now runs the shader Unreal runs.
+3. Materials: tick **Parity** in the material tab (or **Convert Principled BSDF** to keep an existing material's values and textures). An EEVEE/Cycles preview is kept in step automatically.
+4. Tag objects in **Parity Game Data** (object tab or sidebar), set the shot and camera in **Shot and Export**, then **Export**, or *File › Export › Parity USD*. The file is validated and `<file>.parity.html` is written.
+5. *File › Import › Parity USD* brings in Maya files (or any Parity USD) with materials, game data, rig and shot camera, at real size with clean transforms.
+
+Scripting mirrors the Maya package:
+```python
+from parity_blender import export, gamedata, materials, rig
+mat = materials.create_material("MI_Crate", [obj], baseColor=(0.5, 0.35, 0.2), roughness=0.7)
+gamedata.set_game_data(obj, collision="box", tags=["Breakable"], bp_Health=50)
+rig.create_rig()
+export.export_usd("//shots/sh010/anim.usda", selection=False, shot="sh010", sequence="sq01")
+```
 
 ## Unreal setup (UE 5.1+)
 1. Enable the **USD Importer** and **Python Editor Script Plugin** plugins.
@@ -126,27 +179,35 @@ pytest
 ## What is tested here, and what isn't
 | Part | Status |
 |---|---|
-| Core library, validator, diff, camera/axis conversion, lighting, materials, config, CLI | 98 automated tests, run in CI |
-| Shader library: GLSL, GLSL ES and HLSL compile; GPU output == reference | automated, in CI |
-| Maya and Unreal packages | import-checked against stubbed `maya`/`unreal` modules; the pure logic in them (name mapping, prim paths, PNG writer) is unit-tested. **They have not yet been run inside Maya or Unreal.** Expect small API fixes per version; `compat.py` and the mayaUSD flag fallback exist for exactly this. |
+| Core library, validator, rebase, publish, manifest/match, diff, camera/axis conversion, lighting, materials, config, CLI | 129 automated tests, run in CI |
+| Shader library: GLSL, GLSL ES, HLSL and Blender GLSL compile; GPU output == reference | automated, in CI |
+| Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof table). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
+| Maya and Unreal packages | import-checked against stubbed `maya`/`unreal` modules; the pure logic in them (name mapping, prim paths, PNG writer) is unit-tested. The Maya exporter now uses the same `parity.publish` code the Blender tests exercise. **They have not yet been run inside Maya or Unreal.** Expect small API fixes per version; `compat.py` and the mayaUSD flag fallback exist for exactly this. |
 
 Each Unreal-side transform comes from `parity.convert`. It reproduces the axis convention of Unreal's own USD importer and is tested against hundreds of random rotations. A spawned Blueprint or camera therefore lines up with geometry the engine imported itself.
 
 ## Layout
 ```
-parity/            core (pure Python + pxr; NumPy only for shading/reference)
+parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   schema.py        the contract: material inputs, game attributes, shot and rig attributes
   materials.py     author/read Parity materials (+ UsdPreviewSurface fallback)
   gamedata.py      game:* read/write/checks
   convert.py       USD → Unreal axes, units, rotators (no NumPy: runs in Maya/Unreal)
+  rebase.py        bake an up-axis / unit change into a stage (points, xforms, cameras, lights, skels)
+  publish.py       the post-process every DCC exporter shares (PublishSpec → Parity layer)
+  manifest.py      what Unreal will receive; diffing two manifests is `parity match`
   cameras.py       shot info, camera bake, Euler unwrapping
   lighting.py      shared lighting rig as UsdLux
-  validate/        rule engine + 37 rules, text/JSON/HTML reports, autofix
+  validate/        rule engine + 38 rules, text/JSON/HTML reports, autofix
   diff.py          semantic stage diff
   shading/         NumPy BRDF port, reference renderer, ΔE2000/SSIM compare, WebGL harness
+  png.py           dependency-free PNG writer (Blender's and Unreal's Python have no Pillow)
   sample.py        production-shaped sample data
 shaders/           shared shading library + generator for every target
-maya/parity_maya/  shader, rig, gamedata, export, lookdev, ui
+maya/parity_maya/  shader, rig, gamedata, export, importer, lookdev, ui
+blender/addons/parity_blender/
+                   props, materials, gamedata, rig, gpu, engine, export, importer, lookdev, ui
+blender/tests/     in-Blender test runner + interactive viewport check
 unreal/Python/     parity_unreal: masters, materials, textures, gameplay, lighting, cinematics, importer, lookdev
 docs/DESIGN.md     decisions and trade-offs
 ```

@@ -4,3 +4,4 @@ __pycache__/
 /demo/
 /reference/
 *.parity.html
+.venv/

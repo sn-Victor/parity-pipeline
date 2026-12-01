@@ -1,0 +1,4 @@
+# Text is stored with LF on every platform (CI diffs the generated shaders).
+* text=auto
+*.png binary
+*.usdc binary
