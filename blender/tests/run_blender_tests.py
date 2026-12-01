@@ -332,6 +332,101 @@ def principled_materials_convert_to_the_contract():
     return "Principled values and textures become the contract (and Parity materials on request)"
 
 
+def build_format_scene():
+    """A scene for the format round trips: hierarchy, a scaled mesh, two
+    materials, game data on the objects both as Parity properties and as the
+    game_* custom properties Maya/Max carry through FBX and glTF, a camera and
+    the rig."""
+    scene = reset_scene()
+    props = bpy.data.objects.new("Props", None)
+    scene.collection.objects.link(props)
+    props.location, props.rotation_euler = (1, 2, 0), (0, 0, math.radians(30))
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
+    crate = bpy.context.object
+    crate.name = crate.data.name = "Crate"
+    crate.parent = props
+    crate.location, crate.rotation_euler, crate.scale = (2, 3, 0.5), (0, 0, 0.5), (1, 2, 1)
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.5)
+    ball = bpy.context.object
+    ball.name = ball.data.name = "Ball"
+    ball.location = (-2, 1, 0.5)
+    materials.create_material("MI_Crate", [crate], baseColor=(0.5, 0.35, 0.2), roughness=0.7)
+    materials.create_material("MI_Gold", [ball], baseColor=(1.0, 0.77, 0.34), metallic=1.0, roughness=0.3)
+    for obj, data in ((crate, {"game:collision": "box", "game:mass": 35.0, "game:tags": ["Breakable"]}),
+                      (ball, {"game:simulatePhysics": True})):
+        gamedata.set_game_data(obj, **data)
+        for key, value in data.items():
+            obj[key.replace("game:", "game_")] = ", ".join(value) if isinstance(value, list) else value
+    cam = bpy.data.objects.new("ShotCam", bpy.data.cameras.new("ShotCam"))
+    scene.collection.objects.link(cam)
+    cam.location, cam.rotation_euler = (0.5, -9, 2.5), (math.radians(80), 0, math.radians(4))
+    cam.data.lens, cam.data.sensor_width = 40.0, 36.0
+    rig.create_rig(scene)
+    return scene
+
+
+def _field_of_view(manifest: dict) -> dict:
+    """The shot camera by its field of view: glTF stores that, not lens and sensor."""
+    out = json.loads(json.dumps(manifest))
+    for f in out.get("shot", {}).get("frames", []):
+        f["hfov_deg"] = math.degrees(2 * math.atan(f.pop("sensor_width_mm") / (2 * f["focal_length_mm"])))
+        f["vfov_deg"] = math.degrees(2 * math.atan(f.pop("sensor_height_mm") / (2 * f.pop("focal_length_mm"))))
+    return out
+
+
+@test
+def fbx_and_gltf_convert_to_the_same_unreal_data():
+    """What `parity ingest model.fbx|.glb` does (Blender's importer, then the
+    Parity exporter) gives Unreal what the scene's own Parity export gives it."""
+    from parity_blender import convert
+    build_format_scene()
+    ref = os.path.join(OUT, "formats_ref.usda")
+    export.export_usd(ref, selection=False, config=CFG, report_html=False)
+    want = build_manifest(Usd.Stage.Open(ref), CFG)
+    raw = "export_import_convert_lighting_mode"          # keep light values as they are, both ways
+    fbx, glb = os.path.join(OUT, "formats.fbx"), os.path.join(OUT, "formats.glb")
+    bpy.ops.export_scene.fbx(filepath=fbx, use_custom_props=True)
+    bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_extras=True, export_cameras=True,
+                              export_lights=True, **{raw: "RAW"})
+    for path, options in ((fbx, {}), (glb, {raw: "RAW"})):
+        reset_scene()
+        convert.import_model(path, options=options)
+        out = os.path.splitext(path)[0] + "_parity.usda"
+        export.export_usd(out, selection=False, config=CFG, report_html=False)
+        got = build_manifest(Usd.Stage.Open(out), CFG)
+        if path == glb:
+            assert_match(_field_of_view(want), _field_of_view(got), "formats_glb")
+        else:
+            assert_match(want, got, "formats_fbx")
+    return "FBX: identical; glTF: identical (camera by field of view)"
+
+
+@test
+def blender_stock_usd_ingests_to_the_same_unreal_data():
+    """Blender's own USD exporter (axis/unit conversion on a generated root,
+    objects as Xform + shape, its material scope) through parity ingest."""
+    from parity.ingest import ingest_stage
+    build_format_scene()
+    ref = os.path.join(OUT, "stock_ref.usda")
+    export.export_usd(ref, selection=False, config=CFG, report_html=False)
+    stock = os.path.join(OUT, "stock_blender.usda")
+    bpy.ops.wm.usd_export(filepath=stock, **export.supported_options(bpy.ops.wm.usd_export, dict(
+        convert_orientation=True, export_global_up_selection="Y", export_global_forward_selection="NEGATIVE_Z",
+        convert_scene_units="CENTIMETERS", export_custom_properties=True, export_materials=True,
+        export_animation=True)))
+    stage, report = ingest_stage(Usd.Stage.Open(stock), CFG, OUT)
+
+    def without_rig(m):           # sky/ground/exposure are Parity data a stock export can't carry
+        m = dict(m)
+        m["actors"] = {p: a for p, a in m["actors"].items() if a["type"] not in ("DistantLight", "DomeLight")
+                       and not p.startswith("/Lighting")}
+        m.pop("lighting", None)
+        return m
+    assert_match(without_rig(build_manifest(Usd.Stage.Open(ref), CFG)), without_rig(build_manifest(stage, CFG)),
+                 "stock_usd")
+    return report.summary()
+
+
 @test
 def preview_network_updates_values_in_place():
     """Dragging a slider must not rebuild the EEVEE/Cycles node tree (EEVEE
