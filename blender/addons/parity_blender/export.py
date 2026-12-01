@@ -14,9 +14,9 @@ Steps
   2. describe the scene (build_spec): Parity materials per mesh or GeomSubset,
      game data per object, shot camera, the rig (in Blender's world)
   3. clean up after Blender's exporter (_clean_export): its material prims, the
-     sun's light (the rig replaces it), cameras written as Xforms, empties that
-     stand in for typeless/Scope prims of an imported file, its bookkeeping
-     attributes
+     sun's light (the rig replaces it), its sun intensity convention (Strength
+     / 4) on other suns, cameras written as Xforms, empties that stand in for
+     typeless/Scope prims of an imported file, its bookkeeping attributes
   4. parity.publish.post_process - the exact post-process the Maya exporter
      uses - bakes units/axes into the data (parity.rebase) and authors the
      contract, game data and rig; then the validator writes an HTML report
@@ -29,6 +29,7 @@ import bpy
 from pxr import Usd, UsdGeom, UsdShade
 
 from parity.config import ProjectConfig, find_config
+from parity.lighting import blender_exporter_lights
 from parity.materials import binding_targets
 from parity.publish import PublishSpec, is_static_group, post_process
 from parity.validate import validate
@@ -155,6 +156,7 @@ def _clean_export(stage, prims: dict[str, str], sun) -> list[str]:
     for path in sorted(remove):
         if stage.GetPrimAtPath(path):
             stage.RemovePrim(path)
+    blender_exporter_lights(stage)              # other suns: Strength, as the rig's sun has it
     for prim in list(stage.Traverse()):
         type_attr = prim.GetAttribute(TYPE_ATTR)
         if type_attr and type_attr.HasAuthoredValue():

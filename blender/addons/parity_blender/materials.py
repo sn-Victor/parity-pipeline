@@ -9,6 +9,8 @@ preview network).
 Materials that are not Parity materials still export: their Principled BSDF is
 converted to the contract (Blender's Principled conventions line up with
 Unreal's: Specular IOR Level 0.5 at IOR 1.5 gives F0 = 0.04 = 0.08 * 0.5).
+Roughness, metallic and the glTF importer's occlusion from separate maps or
+other channels are packed into the contract's ORM texture.
 """
 from __future__ import annotations
 
@@ -17,7 +19,8 @@ import os
 import bpy
 from pxr import Sdf
 
-from parity.materials import ParityMaterial
+from parity.images import ChannelSource, ImageReadError, blender_pixels
+from parity.materials import ParityMaterial, pack_orm
 from parity.schema import MATERIAL_INPUTS, MATERIAL_INPUTS_BY_NAME, TEXTURE_INPUTS
 
 MANAGED = "parity_preview"          # custom property marking node trees this module owns
@@ -153,16 +156,145 @@ def _upstream_image(socket, depth: int = 6):
 
 
 def _principled_textures(bsdf) -> dict:
-    """Contract texture slot -> the Image Texture node feeding the Principled
-    BSDF there. ORM only for a texture packed that way (roughness from G)."""
+    """Contract colour/normal texture slot -> the Image Texture node feeding
+    the Principled BSDF there (ORM: see orm_image)."""
     inp = bsdf.inputs
     found = {"baseColorTexture": _upstream_image(inp["Base Color"])[0],
              "normalTexture": _upstream_image(inp.get("Normal"))[0],
              "emissiveTexture": _upstream_image(inp.get("Emission Color"))[0]}
-    rough, channel = _upstream_image(inp["Roughness"])
-    if channel in ("Green", "G"):
-        found["ormTexture"] = rough
     return {k: n for k, n in found.items() if n is not None and n.image is not None}
+
+
+# ------------------------------------------------ occlusion / roughness / metallic
+# a colour output linked to a float socket: Blender uses its luminance
+_SOCKET_CHANNELS = {"Red": "r", "R": "r", "Green": "g", "G": "g", "Blue": "b", "B": "b", "Alpha": "a",
+                    "Color": "luminance"}
+_GLTF_GROUPS = ("glTF Material Output", "glTF Settings")     # where the glTF importer puts occlusion
+_ORM_ORDER = {"occlusion": "r", "roughness": "g", "metallic": "b"}
+_UNSUPPORTED = object()
+
+
+def _is_srgb(image) -> bool:
+    """Values the shader decodes from sRGB: byte images in an sRGB colour space
+    (Blender keeps float images linear already)."""
+    cs = image.colorspace_settings
+    return not image.is_float and not cs.is_data and "srgb" in cs.name.lower()
+
+
+def _scalar_source(socket):
+    """The image channel feeding a float socket as a ChannelSource, through
+    Separate Color, Invert (gloss/smoothness maps) and Math add/multiply by a
+    constant; None when unlinked, _UNSUPPORTED when anything else feeds it."""
+    if socket is None or not socket.is_linked:
+        return None
+    link = socket.links[0]
+    node, out = link.from_node, link.from_socket.name
+    scale, bias, channel = 1.0, 0.0, None            # value = scale * upstream + bias
+    for _ in range(12):
+        if node.type == "TEX_IMAGE":
+            if node.image is None:
+                return _UNSUPPORTED
+            return ChannelSource(node.image, channel or _SOCKET_CHANNELS.get(out, "luminance"), scale, bias,
+                                 _is_srgb(node.image))
+        if node.type in ("SEPARATE_COLOR", "SEPRGB"):
+            if node.type == "SEPARATE_COLOR" and node.mode != "RGB":
+                return _UNSUPPORTED
+            channel = channel or _SOCKET_CHANNELS.get(out)
+            upstream = node.inputs[0]
+        elif node.type == "INVERT":
+            fac = node.inputs.get("Fac")
+            if fac is None or fac.is_linked or abs(fac.default_value - 1.0) > 1e-6:
+                return _UNSUPPORTED
+            scale, bias = -scale, scale + bias
+            upstream = node.inputs.get("Color")
+        elif node.type == "MATH" and node.operation in ("MULTIPLY", "ADD", "SUBTRACT") and not node.use_clamp:
+            a, b = node.inputs[0], node.inputs[1]
+            if a.is_linked == b.is_linked:
+                return _UNSUPPORTED
+            upstream, k = (a, b.default_value) if a.is_linked else (b, a.default_value)
+            if node.operation == "MULTIPLY":
+                scale *= k
+            elif node.operation == "ADD":
+                bias += scale * k
+            elif upstream is a:                         # x - k
+                bias -= scale * k
+            else:                                       # k - x
+                scale, bias = -scale, bias + scale * k
+        else:
+            return _UNSUPPORTED
+        if upstream is None or not upstream.is_linked:
+            return _UNSUPPORTED
+        link = upstream.links[0]
+        node, out = link.from_node, link.from_socket.name
+    return _UNSUPPORTED
+
+
+def _gltf_occlusion(mat):
+    for node in mat.node_tree.nodes:
+        tree = getattr(node, "node_tree", None)
+        if node.type == "GROUP" and tree is not None and tree.name.startswith(_GLTF_GROUPS):
+            socket = node.inputs.get("Occlusion")
+            if socket is not None and socket.is_linked:
+                return socket
+    return None
+
+
+def principled_orm(mat, bsdf):
+    """Occlusion (the glTF importer's), roughness and metallic as ORM channel
+    sources, decided as parity.materials decides for USD networks. Returns
+    (ParityMaterial with the scalars and orm_sources, the image already in
+    ORM order or None, notes); orm_direct says that image's unused channels
+    still need checking (pack_orm does)."""
+    pm = ParityMaterial(mat.name, {})
+    sockets = {"occlusion": _gltf_occlusion(mat), "roughness": bsdf.inputs["Roughness"],
+               "metallic": bsdf.inputs["Metallic"]}
+    sources, textured, notes = {}, {}, []
+    for key, socket in sockets.items():
+        src = _scalar_source(socket)
+        if src is _UNSUPPORTED:
+            notes.append(f"{key} comes through nodes the contract can't express; the scalar is used")
+            src = None
+        if src is not None:
+            sources[key] = textured[key] = src
+        elif key == "occlusion":
+            sources[key] = ChannelSource(value=1.0)
+        else:
+            value = float(socket.default_value) if not socket.is_linked else MATERIAL_INPUTS_BY_NAME[key].default
+            pm.values[key] = value
+            sources[key] = ChannelSource(value=value)
+    if not textured:
+        return pm, None, notes
+    pm.orm_sources = sources
+    images = {s.image for s in textured.values()}
+    in_order = all(s.channel == _ORM_ORDER[k] and s.bias == 0.0 and not s.srgb for k, s in textured.items())
+    if len(images) == 1 and in_order and ("occlusion" not in textured or textured["occlusion"].scale == 1.0):
+        for key in ("roughness", "metallic"):
+            if key in textured:
+                pm.values[key] = textured[key].scale
+        pm.orm_direct = any(k not in textured and not (k != "occlusion" and pm.values.get(k) == 0.0)
+                            for k in _ORM_ORDER)
+        return pm, next(iter(images)), notes
+    return pm, None, notes
+
+
+def orm_image(mat, bsdf, out_dir: str):
+    """(image for the contract's ormTexture or None, roughness/metallic
+    values, notes): the image the material already has in ORM order, else one
+    packed from its maps into out_dir/textures."""
+    pm, direct, notes = principled_orm(mat, bsdf)
+    if pm.orm_sources is None or (direct is not None and not pm.orm_direct):
+        return direct, pm.values, notes
+    try:
+        written = pack_orm(pm, out_dir, read=blender_pixels)
+    except ImageReadError as exc:
+        notes.append(f"occlusion/roughness/metallic not packed into ORM ({exc})")
+        return direct, pm.values, notes
+    if written is None:                             # the direct image's other channels are neutral
+        return direct, pm.values, notes
+    image = bpy.data.images.load(written, check_existing=True)
+    image.reload()                                  # an earlier pack of the same name may be loaded
+    _set_color_space(image, False)
+    return image, pm.values, notes
 
 
 def _tiling(tex_node) -> tuple[float, float] | None:
@@ -205,12 +337,15 @@ def from_principled(mat, texture_root: str | None = None, textures: bool = True)
     scalar("Metallic", "metallic")
     scalar("Roughness", "roughness")
     scalar("Specular IOR Level", "specular")
-    if "ormTexture" in tex:            # roughness from G, metallic from B of the same image
-        texture("ormTexture")
-        values["roughness"] = 1.0
-        metal_tex, metal_ch = _upstream_image(inp["Metallic"])
-        if metal_tex is not None and metal_tex.image == tex["ormTexture"].image and metal_ch in ("Blue", "B"):
-            values["metallic"] = 1.0
+    if textures:                       # an ORM image: the one it has, or packed from its maps
+        image, orm_values, notes = orm_image(mat, bsdf, texture_root or bpy.app.tempdir)
+        values.update(orm_values)
+        if image is not None:
+            values["ormTexture"] = image_path(image, texture_root)
+        for note in notes:
+            print(f"[Parity] {mat.name}: {note}")
+    else:
+        values.update(principled_orm(mat, bsdf)[0].values)
     if "normalTexture" in tex:
         texture("normalTexture")
         values["normalConvention"] = "opengl"            # Blender bakes OpenGL (+Y) normal maps
@@ -239,11 +374,23 @@ def from_principled(mat, texture_root: str | None = None, textures: bool = True)
 
 def convert_to_parity(mat) -> None:
     """Copy the Principled BSDF into the Parity contract and enable it, keeping
-    the exact images the Principled tree uses."""
+    the exact images the Principled tree uses (separate roughness/metallic
+    maps become one packed ORM image, saved next to the .blend or packed
+    into it)."""
     bsdf = _principled(mat)
     # read everything first: apply_contract may rebuild the tree, freeing these nodes
     images = {k: n.image for k, n in _principled_textures(bsdf).items()} if bsdf is not None else {}
-    apply_contract(mat, ParityMaterial(mat.name, from_principled(mat, textures=False)))
+    values = from_principled(mat, textures=False)
+    if bsdf is not None:
+        blend_dir = os.path.dirname(bpy.data.filepath) if bpy.data.filepath else ""
+        orm, orm_values, _ = orm_image(mat, bsdf, blend_dir or bpy.app.tempdir)
+        values.update(orm_values)
+        if orm is not None:
+            images["ormTexture"] = orm
+            if not blend_dir and orm.packed_file is None and orm.filepath and \
+                    os.path.abspath(bpy.path.abspath(orm.filepath)).startswith(os.path.abspath(bpy.app.tempdir)):
+                orm.pack()                          # the temp folder goes away with the session
+    apply_contract(mat, ParityMaterial(mat.name, values))
     for key, image in images.items():
         setattr(mat.parity, key, image)
 

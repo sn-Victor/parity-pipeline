@@ -54,6 +54,7 @@ def read_rig(scene=None) -> LightingRig:
         rig.sun_direction = (z.x, z.y, z.z)
         rig.sun_color = tuple(float(c) for c in obj.data.color)
         rig.sun_intensity = float(obj.data.energy)
+        rig.sun_angle = math.degrees(obj.data.angle)
         p = obj.data.parity
         rig.sky_color = tuple(float(c) for c in p.skyColor)
         rig.ground_color = tuple(float(c) for c in p.groundColor)
@@ -94,7 +95,7 @@ def apply_rig(obj, rig: LightingRig) -> None:
     light.parity.is_sun = True
     light.color = rig.sun_color
     light.energy = rig.sun_intensity
-    light.angle = math.radians(0.5)
+    light.angle = math.radians(rig.sun_angle)
     light.parity.skyColor = rig.sky_color
     light.parity.groundColor = rig.ground_color
     light.parity.exposure = rig.exposure

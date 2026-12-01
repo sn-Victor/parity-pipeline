@@ -64,6 +64,7 @@ def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
     comp = sun.get_component_by_class(unreal.DirectionalLightComponent)
     comp.set_intensity(rig.sun_intensity)
     comp.set_light_color(linear_color(rig.sun_color))
+    set_props(comp, light_source_angle=rig.sun_angle)
 
     ppv = _find_or_spawn(unreal.PostProcessVolume, PPV_LABEL)
     set_props(ppv, unbound=True)

@@ -24,6 +24,7 @@ import time
 import traceback
 
 import bpy
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -38,6 +39,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade  # noqa: E402
 
 from parity.config import ProjectConfig  # noqa: E402
 from parity.gamedata import write_game_data  # noqa: E402
+from parity.images import read_image, save_png  # noqa: E402
 from parity.lighting import author_rig  # noqa: E402
 from parity.manifest import build_manifest, diff_manifests, manifest_json  # noqa: E402
 from parity.materials import ParityMaterial, author_material, bind  # noqa: E402
@@ -365,15 +367,6 @@ def build_format_scene():
     return scene
 
 
-def _field_of_view(manifest: dict) -> dict:
-    """The shot camera by its field of view: glTF stores that, not lens and sensor."""
-    out = json.loads(json.dumps(manifest))
-    for f in out.get("shot", {}).get("frames", []):
-        f["hfov_deg"] = math.degrees(2 * math.atan(f.pop("sensor_width_mm") / (2 * f["focal_length_mm"])))
-        f["vfov_deg"] = math.degrees(2 * math.atan(f.pop("sensor_height_mm") / (2 * f.pop("focal_length_mm"))))
-    return out
-
-
 @test
 def fbx_and_gltf_convert_to_the_same_unreal_data():
     """What `parity ingest model.fbx|.glb` does (Blender's importer, then the
@@ -394,11 +387,8 @@ def fbx_and_gltf_convert_to_the_same_unreal_data():
         out = os.path.splitext(path)[0] + "_parity.usda"
         export.export_usd(out, selection=False, config=CFG, report_html=False)
         got = build_manifest(Usd.Stage.Open(out), CFG)
-        if path == glb:
-            assert_match(_field_of_view(want), _field_of_view(got), "formats_glb")
-        else:
-            assert_match(want, got, "formats_fbx")
-    return "FBX: identical; glTF: identical (camera by field of view)"
+        assert_match(want, got, "formats_glb" if path == glb else "formats_fbx")
+    return "FBX and glTF: identical, the glTF camera's lens included (rebuilt on the project sensor)"
 
 
 @test
@@ -416,14 +406,175 @@ def blender_stock_usd_ingests_to_the_same_unreal_data():
         export_animation=True)))
     stage, report = ingest_stage(Usd.Stage.Open(stock), CFG, OUT)
 
-    def without_rig(m):           # sky/ground/exposure are Parity data a stock export can't carry
+    def without_rig_prims(m):     # the rig is a sun + sky dome in Parity, a plain sun in a stock export
         m = dict(m)
         m["actors"] = {p: a for p, a in m["actors"].items() if a["type"] not in ("DistantLight", "DomeLight")
                        and not p.startswith("/Lighting")}
-        m.pop("lighting", None)
         return m
-    assert_match(without_rig(build_manifest(Usd.Stage.Open(ref), CFG)), without_rig(build_manifest(stage, CFG)),
-                 "stock_usd")
+    assert_match(without_rig_prims(build_manifest(Usd.Stage.Open(ref), CFG)),
+                 without_rig_prims(build_manifest(stage, CFG)), "stock_usd")
+    return report.summary()
+
+
+def _use_nodes(mat):
+    try:
+        mat.use_nodes = True
+    except (AttributeError, TypeError):          # node trees are always on in Blender 5
+        pass
+
+
+def _gradient():
+    return np.linspace(0.1, 0.9, 16, dtype=np.float32).reshape(4, 4, 1)
+
+
+def _checker():
+    return (np.indices((4, 4)).sum(axis=0) % 2).astype(np.float32)[:, :, None]
+
+
+def build_painted_scene():
+    """A box with the material a texture painting tool hands over: base colour,
+    separate roughness and metallic maps, a normal map."""
+    scene = reset_scene()
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
+    box = bpy.context.object
+    box.name = box.data.name = "Box"
+    box.location = (0.5, 1.0, 0.25)
+    mat = bpy.data.materials.new("MI_Painted")
+    _use_nodes(mat)
+    box.data.materials.append(mat)
+    tree = mat.node_tree
+    bsdf = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
+
+    def texture(name, pixels, data=True):
+        path = os.path.join(OUT, "painted_tex", name + ".png")
+        save_png(path, np.asarray(pixels, np.float32))
+        image = bpy.data.images.load(path, check_existing=True)
+        if data:
+            image.colorspace_settings.name = "Non-Color"
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = image
+        return node
+    tree.links.new(texture("T_Box_Albedo", np.tile([0.6, 0.4, 0.2], (4, 4, 1)), False).outputs["Color"],
+                   bsdf.inputs["Base Color"])
+    tree.links.new(texture("T_Box_Roughness", _gradient()).outputs["Color"], bsdf.inputs["Roughness"])
+    tree.links.new(texture("T_Box_Metallic", _checker()).outputs["Color"], bsdf.inputs["Metallic"])
+    normal_map = tree.nodes.new("ShaderNodeNormalMap")
+    tree.links.new(texture("T_Box_Normal", np.tile([0.5, 0.5, 1.0], (4, 4, 1))).outputs["Color"],
+                   normal_map.inputs["Color"])
+    tree.links.new(normal_map.outputs["Normal"], bsdf.inputs["Normal"])
+    return scene
+
+
+def _painted_reference(name: str):
+    """The painted scene's own Parity export: (manifest, ORM pixels)."""
+    build_painted_scene()
+    ref = os.path.join(OUT, name, "painted.usda")
+    export.export_usd(ref, selection=False, config=CFG, report_html=False)
+    orm = read_image(os.path.join(OUT, name, "textures", "T_Box_ORM.png"))[0][:, :, :3]
+    assert np.allclose(orm[:, :, 0], 1.0) and np.allclose(orm[:, :, 1], _gradient()[:, :, 0], atol=1 / 255)
+    assert np.allclose(orm[:, :, 2], _checker()[:, :, 0])
+    return build_manifest(Usd.Stage.Open(ref), CFG), orm
+
+
+@test
+def painted_maps_pack_into_orm_through_fbx_obj_and_gltf():
+    """Separate roughness/metallic maps (what Substance, Max or Maya hand
+    over) become one ORM texture, the same one the Blender scene's own export
+    packs, through every format that carries them."""
+    from parity_blender import convert
+    want, want_orm = _painted_reference("painted_ref")
+    paths = {ext: os.path.join(OUT, f"painted.{ext}") for ext in ("fbx", "obj", "glb")}
+    bpy.ops.export_scene.fbx(filepath=paths["fbx"], path_mode="ABSOLUTE")
+    bpy.ops.wm.obj_export(filepath=paths["obj"], **export.supported_options(bpy.ops.wm.obj_export,
+                                                                           {"export_pbr_extensions": True}))
+    bpy.ops.export_scene.gltf(filepath=paths["glb"], export_format="GLB")
+    done = []
+    for ext, path in paths.items():
+        reset_scene()
+        convert.import_model(path)
+        out = os.path.join(OUT, f"painted_{ext}", "painted.usda")
+        export.export_usd(out, selection=False, config=CFG, report_html=False)
+        got = build_manifest(Usd.Stage.Open(out), CFG)
+        orm = got["materials"]["MI_Painted"]["values"]["ormTexture"]
+        got_orm = read_image(os.path.join(os.path.dirname(out), "textures", orm))[0][:, :, :3]
+        assert np.allclose(got_orm, want_orm, atol=1 / 255), f"{ext}: ORM pixels differ"
+        if ext == "glb":    # glTF packs the maps itself (G/B, R white): the texture keeps the exporter's name
+            got["materials"]["MI_Painted"]["values"]["ormTexture"] = "T_Box_ORM.png"
+        if ext == "obj":    # OBJ has no object transforms (the exporter bakes them into the points)
+            assert_match(want["materials"], got["materials"], "painted_obj")
+        else:
+            assert_match(want, got, f"painted_{ext}")
+        done.append(ext.upper())
+    return f"{', '.join(done)}: identical (OBJ: materials), the same ORM texture packed from the separate maps"
+
+
+@test
+def materialx_only_blender_export_ingests_to_the_same_unreal_data():
+    """Blender's USD exporter with MaterialX instead of UsdPreviewSurface
+    (OpenPBR in a node graph, roughness/metallic through extract nodes)."""
+    from parity.ingest import ingest_stage
+    from parity.materials import read_material
+    want, want_orm = _painted_reference("mtlx_ref")
+    stock = os.path.join(OUT, "mtlx_stock", "painted.usda")
+    bpy.ops.wm.usd_export(filepath=stock, **export.supported_options(bpy.ops.wm.usd_export, dict(
+        convert_orientation=True, export_global_up_selection="Y", export_global_forward_selection="NEGATIVE_Z",
+        convert_scene_units="CENTIMETERS", export_materials=True, generate_preview_surface=False,
+        generate_materialx_network=True, export_textures_mode="KEEP", export_textures=False, relative_paths=True)))
+    src = Usd.Stage.Open(stock)
+    mat = next(UsdShade.Material(p) for p in src.Traverse() if p.IsA(UsdShade.Material))
+    assert read_material(mat).source == "MaterialX open_pbr_surface", read_material(mat).source
+    stage, report = ingest_stage(src, CFG, os.path.join(OUT, "mtlx_ingested"))
+    assert_match(want, build_manifest(stage, CFG), "materialx")
+    assert np.allclose(read_image(report.textures[0])[0][:, :, :3], want_orm, atol=1 / 255)
+    return report.summary()
+
+
+def build_light_scene():
+    """The rig, a fill sun and the lights an artist places: point, spot, area."""
+    scene = reset_scene()
+
+    def light(name, kind, energy, location, rotation=(0, 0, 0), **props):
+        data = bpy.data.lights.new(name, kind)
+        data.energy = energy
+        for k, v in props.items():
+            setattr(data, k, v)
+        obj = bpy.data.objects.new(name, data)
+        scene.collection.objects.link(obj)
+        obj.location, obj.rotation_euler = location, tuple(math.radians(a) for a in rotation)
+        return obj
+    light("Point", "POINT", 1000.0, (1, 2, 3), shadow_soft_size=0.1, color=(1.0, 0.8, 0.6))
+    light("Spot", "SPOT", 800.0, (-2, 0, 4), (30, 0, 45), shadow_soft_size=0.05, spot_size=math.radians(45),
+          spot_blend=0.15)
+    light("Panel", "AREA", 100.0, (0, -3, 2), (80, 0, 0), shape="RECTANGLE", size=2.0, size_y=1.0)
+    light("Fill", "SUN", 1.5, (0, 0, 5), (20, 10, 0), angle=math.radians(2.0))
+    rig.create_rig(scene)
+    return scene
+
+
+@test
+def blender_stock_usd_lights_reach_unreal_as_the_parity_export():
+    """Blender's exporter writes power / pi (normalized) for local lights and
+    Strength / 4 at half the angle for suns; through ingest, every light gives
+    Unreal what the Parity export gives it."""
+    from parity.ingest import ingest_stage
+    build_light_scene()
+    ref = os.path.join(OUT, "lights_ref.usda")
+    export.export_usd(ref, selection=False, config=CFG, report_html=False)
+    want = build_manifest(Usd.Stage.Open(ref), CFG)
+    stock = os.path.join(OUT, "lights_stock.usda")
+    bpy.ops.wm.usd_export(filepath=stock, **export.supported_options(bpy.ops.wm.usd_export, dict(
+        convert_orientation=True, export_global_up_selection="Y", export_global_forward_selection="NEGATIVE_Z",
+        convert_scene_units="CENTIMETERS", export_lights=True)))
+    stage, report = ingest_stage(Usd.Stage.Open(stock), CFG)
+    got = build_manifest(stage, CFG)
+
+    def lights(m, rig_path):
+        out = {p: {"light": a["light"], "location": a["location"], "rotation": a["rotation"]}
+               for p, a in m["actors"].items() if "light" in a and a["type"] != "DomeLight"}
+        out["rig sun"] = {"light": out.pop(rig_path)["light"]}   # the rig keeps the direction (lighting), not roll
+        return out
+    assert_match({"lights": lights(want, "/Lighting/Sun"), "lighting": want["lighting"]},
+                 {"lights": lights(got, "/parity_sun"), "lighting": got["lighting"]}, "stock_lights")
     return report.summary()
 
 
