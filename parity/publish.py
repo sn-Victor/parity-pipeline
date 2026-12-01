@@ -76,7 +76,7 @@ def _apply_units(stage: Usd.Stage, cfg: ProjectConfig, result: PublishResult) ->
     return cfg.up_axis
 
 
-def _ensure_st(stage: Usd.Stage) -> None:
+def ensure_st(stage: Usd.Stage) -> None:
     """Rename a mesh's only UV set to 'st' (what Unreal and the contract read)."""
     for prim in stage.Traverse():
         if not prim.IsA(UsdGeom.Mesh):
@@ -121,7 +121,7 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
     if spec.frame_range:
         stage.SetStartTimeCode(spec.frame_range[0])
         stage.SetEndTimeCode(spec.frame_range[1])
-    _ensure_st(stage)
+    ensure_st(stage)
 
     default = stage.GetDefaultPrim()
     if not default:
@@ -199,5 +199,5 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
     return result
 
 
-__all__ = ["PublishSpec", "PublishResult", "post_process", "material_prim_name", "is_static_group",
+__all__ = ["PublishSpec", "PublishResult", "post_process", "material_prim_name", "is_static_group", "ensure_st",
            "PROVENANCE_KEY"]

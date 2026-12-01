@@ -43,6 +43,7 @@ class ParityMaterial:
     resolved_textures: dict[str, str | None] = field(default_factory=dict)
     texture_color_spaces: dict[str, str | None] = field(default_factory=dict)
     converted_from_preview: bool = False
+    notes: list[str] = field(default_factory=list)      # what a conversion couldn't carry over
 
     def __post_init__(self):
         unknown = set(self.values) - set(MATERIAL_INPUTS_BY_NAME)
@@ -73,7 +74,18 @@ class ParityMaterial:
 def author_material(stage: Usd.Stage, path: str | Sdf.Path, mat: ParityMaterial) -> UsdShade.Material:
     path = Sdf.Path(str(path))
     material = UsdShade.Material.Define(stage, path)
+    _author_contract(stage, path, material, mat)
+    _author_preview_network(stage, path, material, mat)
+    return material
 
+
+def add_contract(material: UsdShade.Material, mat: ParityMaterial) -> UsdShade.Shader:
+    """Give an existing material (e.g. a plain UsdPreviewSurface one from
+    another DCC) the contract network, keeping the networks it has."""
+    return _author_contract(material.GetPrim().GetStage(), material.GetPath(), material, mat)
+
+
+def _author_contract(stage, path: Sdf.Path, material: UsdShade.Material, mat: ParityMaterial) -> UsdShade.Shader:
     contract = UsdShade.Shader.Define(stage, path.AppendChild(CONTRACT_SHADER_NAME))
     contract.CreateIdAttr(PARITY_SHADER_ID)
     for spec in MATERIAL_INPUTS:
@@ -90,9 +102,7 @@ def author_material(stage: Usd.Stage, path: str | Sdf.Path, mat: ParityMaterial)
             inp.Set(value)
     contract_out = contract.CreateOutput("surface", Sdf.ValueTypeNames.Token)
     material.CreateSurfaceOutput(PARITY_RENDER_CONTEXT).ConnectToSource(contract_out)
-
-    _author_preview_network(stage, path, material, mat)
-    return material
+    return contract
 
 
 def _texture(stage, mat_path, name, file, color_space, st_out, scale=None, bias=None):
@@ -121,10 +131,10 @@ def _author_preview_network(stage, mat_path, material, mat: ParityMaterial):
     emissive = Gf.Vec3f(*mat.get("emissiveColor")) * float(mat.get("emissiveIntensity"))
     ps.CreateInput("specular", Sdf.ValueTypeNames.Float).Set(float(mat.get("specular")))
     ps.CreateInput("useSpecularWorkflow", Sdf.ValueTypeNames.Int).Set(0)
-    if mat.get("opacityMode") != "opaque":
-        ps.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(float(mat.get("opacity")))
-        if mat.get("opacityMode") == "masked":
-            ps.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(float(mat.get("opacityMaskClip")))
+    see_through = mat.get("opacityMode") != "opaque"
+    opacity = float(mat.get("opacity"))
+    if see_through and mat.get("opacityMode") == "masked":
+        ps.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(float(mat.get("opacityMaskClip")))
 
     textures = [k for k in TEXTURE_INPUTS if mat.get(k)]
     st_out = None
@@ -144,10 +154,15 @@ def _author_preview_network(stage, mat_path, material, mat: ParityMaterial):
     diffuse = ps.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f)
     if mat.get("baseColorTexture"):
         tex = _texture(stage, mat_path, "baseColorTex", mat.get("baseColorTexture"), "sRGB", st_out,
-                       scale=(base[0], base[1], base[2], 1.0))
+                       scale=(base[0], base[1], base[2], opacity if see_through else 1.0))
         diffuse.ConnectToSource(tex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3))
+        if see_through:              # the contract: opacity multiplies the texture's alpha
+            ps.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(
+                tex.CreateOutput("a", Sdf.ValueTypeNames.Float))
     else:
         diffuse.Set(base)
+        if see_through:
+            ps.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(opacity)
 
     rough_in = ps.CreateInput("roughness", Sdf.ValueTypeNames.Float)
     metal_in = ps.CreateInput("metallic", Sdf.ValueTypeNames.Float)
@@ -216,21 +231,140 @@ def read_material(material: UsdShade.Material) -> ParityMaterial | None:
                           resolved_textures=resolved, texture_color_spaces=spaces)
 
 
+def _connected(inp) -> tuple[UsdShade.Shader | None, str | None]:
+    """The shader and output name feeding a shader input."""
+    if not inp or not inp.HasConnectedSource():
+        return None, None
+    source = inp.GetConnectedSource()
+    return (UsdShade.Shader(source[0].GetPrim()), source[1]) if source else (None, None)
+
+
+def _uv_texture(inp) -> tuple[UsdShade.Shader | None, str | None]:
+    """(UsdUVTexture, output name) when a texture with a file feeds the input."""
+    shader, output = _connected(inp)
+    if shader and shader.GetIdAttr().Get() == "UsdUVTexture":
+        file = shader.GetInput("file")
+        if file and file.Get() and file.Get().path:
+            return shader, output
+    return None, None
+
+
+def _value(shader: UsdShade.Shader, name: str, default=None):
+    inp = shader.GetInput(name)
+    return inp.Get() if inp and inp.GetAttr().HasAuthoredValue() else default
+
+
 def _from_preview_surface(material: UsdShade.Material) -> ParityMaterial | None:
+    """The contract from a plain UsdPreviewSurface network, textures included:
+    what most USD exporters write (Houdini, 3ds Max, Cinema 4D, Omniverse,
+    Blender's and Maya's own USD exporters). It inverts _author_preview_network
+    and reads the usual third-party layouts: a UsdUVTexture on any input with
+    scale as the multiplier, occlusion/roughness/metallic packed as R/G/B (ORM,
+    glTF), normal maps through scale/bias, UsdTransform2d tiling, opacity from
+    the base colour texture's alpha. What the contract can't express is listed
+    in .notes instead of being dropped silently."""
     source = material.ComputeSurfaceSource()
-    shader = source[0] if source else None
-    if not shader or shader.GetIdAttr().Get() != "UsdPreviewSurface":
+    ps = source[0] if source else None
+    if not ps or ps.GetIdAttr().Get() != "UsdPreviewSurface":
         return None
-    values = {}
-    for usd_name, key in (("diffuseColor", "baseColor"), ("metallic", "metallic"),
-                          ("roughness", "roughness"), ("emissiveColor", "emissiveColor"),
-                          ("opacity", "opacity")):
-        inp = shader.GetInput(usd_name)
+    values: dict[str, Any] = {}
+    resolved: dict[str, str | None] = {}
+    spaces: dict[str, str | None] = {}
+    notes: list[str] = []
+
+    def scalar(name):
+        inp = ps.GetInput(name)
         if inp and inp.GetAttr().HasAuthoredValue() and not inp.HasConnectedSource():
-            values[key] = _plain(inp.Get())
+            return _plain(inp.Get())
+        return None
+
+    def texture(key, tex) -> tuple:
+        """Record the texture in slot key; returns its scale (the multiplier)."""
+        file = tex.GetInput("file").Get()
+        values[key], resolved[key] = file.path, file.resolvedPath or None
+        spaces[key] = _value(tex, "sourceColorSpace") or None
+        st, _ = _connected(tex.GetInput("st"))
+        if st and st.GetIdAttr().Get() == "UsdTransform2d":
+            scale = _value(st, "scale")
+            if scale is not None and tuple(scale) != (1.0, 1.0):
+                values["uvTiling"] = (float(scale[0]), float(scale[1]))
+        return tuple(float(c) for c in _value(tex, "scale", (1.0, 1.0, 1.0, 1.0)))
+
+    def hdr(key, rgb):                   # colour * intensity back to the two inputs
+        peak = max(rgb)
+        values[key] = tuple(c / peak for c in rgb) if peak > 1.0 else tuple(rgb)
+        if peak > 1.0:
+            values["emissiveIntensity"] = peak
+
+    base_tex, _ = _uv_texture(ps.GetInput("diffuseColor"))
+    if base_tex:
+        values["baseColor"] = texture("baseColorTexture", base_tex)[:3]
+    elif scalar("diffuseColor") is not None:
+        values["baseColor"] = tuple(float(c) for c in scalar("diffuseColor"))
+
+    rough_tex, rough_ch = _uv_texture(ps.GetInput("roughness"))
+    metal_tex, metal_ch = _uv_texture(ps.GetInput("metallic"))
+    same = metal_tex is not None and rough_tex is not None and \
+        metal_tex.GetInput("file").Get() == rough_tex.GetInput("file").Get()
+    if rough_tex and rough_ch == "g" and (metal_tex is None or (same and metal_ch == "b")):
+        scale = texture("ormTexture", rough_tex)
+        values["roughness"] = scale[1]
+        values["metallic"] = scale[2] if metal_tex else float(scalar("metallic") or 0.0)
+        occ_tex, occ_ch = _uv_texture(ps.GetInput("occlusion"))
+        if occ_tex is None or occ_ch != "r":
+            notes.append("ORM texture: its red channel is used as ambient occlusion")
+    else:
+        for name, tex in (("roughness", rough_tex), ("metallic", metal_tex)):
+            if tex is not None:
+                notes.append(f"{name} comes from its own texture; the contract packs it into ORM (G/B), "
+                             "so the scalar is used")
+            elif scalar(name) is not None:
+                values[name] = float(scalar(name))
+
+    normal_tex, _ = _uv_texture(ps.GetInput("normal"))
+    if normal_tex:
+        scale = texture("normalTexture", normal_tex)
+        values["normalConvention"] = "directx" if scale[1] < 0 else "opengl"
+
+    emissive_tex, _ = _uv_texture(ps.GetInput("emissiveColor"))
+    if emissive_tex:
+        hdr("emissiveColor", texture("emissiveTexture", emissive_tex)[:3])
+    elif scalar("emissiveColor") is not None:
+        hdr("emissiveColor", tuple(float(c) for c in scalar("emissiveColor")))
+
+    opacity_tex, opacity_ch = _uv_texture(ps.GetInput("opacity"))
+    threshold = scalar("opacityThreshold")
+    from_base_alpha = opacity_tex is not None and base_tex is not None and opacity_ch == "a" and \
+        opacity_tex.GetPrim() == base_tex.GetPrim()
+    if from_base_alpha:
+        values["opacity"] = float(_value(opacity_tex, "scale", (1.0, 1.0, 1.0, 1.0))[3])
+        values["opacityMode"] = "masked" if threshold else "translucent"
+    elif opacity_tex is not None:
+        notes.append("opacity comes from a texture other than the base colour alpha; not carried over")
+    elif (scalar("opacity") is not None and scalar("opacity") < 1.0) or threshold:
+        values["opacity"] = float(scalar("opacity") if scalar("opacity") is not None else 1.0)
+        values["opacityMode"] = "masked" if threshold else "translucent"
+    if values.get("opacityMode") == "masked":
+        values["opacityMaskClip"] = float(threshold)
+
+    if scalar("specular") is not None:                   # written by _author_preview_network
+        values["specular"] = float(scalar("specular"))
+    elif scalar("ior") is not None and not scalar("useSpecularWorkflow"):
+        f0 = ((float(scalar("ior")) - 1.0) / (float(scalar("ior")) + 1.0)) ** 2
+        values["specular"] = f0 / 0.08                     # Unreal: F0 = 0.08 * Specular
+    if scalar("useSpecularWorkflow"):
+        notes.append("specular workflow (specularColor) is approximated by the metallic workflow")
+
+    for key, value in list(values.items()):              # inside the contract's ranges
+        spec = MATERIAL_INPUTS_BY_NAME[key]
+        if spec.lo is not None and key != "uvTiling":
+            if isinstance(value, float):
+                values[key] = min(max(value, spec.lo), spec.hi)
+            elif isinstance(value, tuple):
+                values[key] = tuple(min(max(c, spec.lo), spec.hi) for c in value)
     prim = material.GetPrim()
-    return ParityMaterial(prim.GetName(), values, prim_path=str(prim.GetPath()),
-                          converted_from_preview=True)
+    return ParityMaterial(prim.GetName(), values, prim_path=str(prim.GetPath()), resolved_textures=resolved,
+                          texture_color_spaces=spaces, converted_from_preview=True, notes=notes)
 
 
 def bound_material(prim: Usd.Prim) -> UsdShade.Material | None:

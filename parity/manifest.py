@@ -66,16 +66,19 @@ def _mesh_entry(prim: Usd.Prim, up: str, mpu: float, time, bound: list) -> dict:
                 for z in (lo[2], hi[2])]
         entry["bounds_cm"] = [_rv([min(c[i] for c in conv) for i in range(3)], 3),
                               _rv([max(c[i] for c in conv) for i in range(3)], 3)]
+    # material name -> triangles (what Unreal draws, however the DCC split its polygons)
     slots: dict[str, int] = {}
     subsets = bound[1:]
     if subsets:
         for s, mat in subsets:
             name = mat.GetPrim().GetName() if mat else ""
-            slots[name] = slots.get(name, 0) + len(UsdGeom.Subset(s).GetIndicesAttr().Get() or [])
+            faces = UsdGeom.Subset(s).GetIndicesAttr().Get() or []
+            tris = sum(max(counts[i] - 2, 0) for i in faces if 0 <= i < len(counts))
+            slots[name] = slots.get(name, 0) + tris
     else:
         mat = bound[0][1]
-        slots[mat.GetPrim().GetName() if mat else ""] = len(counts)
-    entry["materials"] = {k: slots[k] for k in sorted(slots)}      # material name -> face count
+        slots[mat.GetPrim().GetName() if mat else ""] = entry["triangles"]
+    entry["materials"] = {k: slots[k] for k in sorted(slots)}
     return entry
 
 

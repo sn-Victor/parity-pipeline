@@ -6,7 +6,7 @@ from typing import Any
 
 from pxr import Sdf, Usd, Vt
 
-from .schema import GAME_ATTRS, GAME_ATTRS_BY_NAME, GAME_BP_NS, GAME_NS
+from .schema import GAME_ATTRS, GAME_ATTRS_BY_NAME, GAME_BP_NS, GAME_NS, GAME_TOKEN_CHOICES
 
 
 def _plain(v: Any) -> Any:
@@ -44,6 +44,29 @@ def full_name(key: str) -> str:
 def split_tags(text: str | None) -> list[str]:
     """'Interactable, Door.Locked' -> ['Interactable', 'Door.Locked'] (how the panels edit game:tags)."""
     return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+
+def from_dcc_properties(props: dict[str, Any]) -> dict[str, Any]:
+    """Game data from the custom properties other tools carry: Maya-style
+    game_<attr> / game_bp_<Name> attributes (parity_maya writes these, and they
+    survive FBX export), also under USD's userProperties: namespace, and plain
+    game:* names. Menu values stored as their index become the token. Other
+    keys are ignored."""
+    out: dict[str, Any] = {}
+    for key, value in props.items():
+        name = key[len("userProperties:"):] if key.startswith("userProperties:") else key
+        if name.startswith("game_bp_"):
+            name = f"{GAME_BP_NS}:{name[len('game_bp_'):]}"
+        elif name.startswith("game_"):
+            name = f"{GAME_NS}:{name[len('game_'):]}"
+        elif not name.startswith(GAME_NS + ":"):
+            continue
+        choices = GAME_TOKEN_CHOICES.get(name)
+        if choices and isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and 0 <= int(value) < len(choices):
+            value = choices[int(value)]
+        out[name] = _plain(value)
+    return out
 
 
 def write_game_data(prim: Usd.Prim, values: dict[str, Any]) -> None:
@@ -120,4 +143,5 @@ def check_value(name: str, value: Any) -> str | None:
 
 
 __all__ = ["GAME_ATTRS", "read_game_data", "write_game_data", "blueprint_overrides",
-           "check_value", "suggest", "game_attributes", "canonical", "full_name", "split_tags"]
+           "check_value", "suggest", "game_attributes", "canonical", "full_name", "split_tags",
+           "from_dcc_properties"]

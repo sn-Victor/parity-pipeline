@@ -167,6 +167,22 @@ def test_rebase_skeleton_and_animation():
     assert all(math.isclose(m[i][j], want[i][j], abs_tol=1e-5) for i in range(3) for j in range(3))
 
 
+def test_rebase_keeps_untransformed_cameras_and_lights_under_an_xform_aimed():
+    """Exporters that don't merge transform and shape write the camera as an
+    Xform with an untransformed Camera child; its frame still has to be kept."""
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.SetStageUpAxis(stage, "Z")
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    for path, kind in (("/CamXf", UsdGeom.Camera), ("/SunXf", UsdLux.DistantLight)):
+        xf = UsdGeom.Xform.Define(stage, path)
+        xf.AddTransformOp().Set(Gf.Matrix4d().SetRotate(Gf.Rotation((1, 0.3, 0), 70))
+                                * Gf.Matrix4d().SetTranslate((1, -8, 2)))
+        kind.Define(stage, f"{path}/Shape")
+    before = build_manifest(stage)
+    rebase_stage(stage, "Y", 0.01)
+    assert diff_manifests(before, build_manifest(stage)) == []
+
+
 def test_rebase_point_instancer_keeps_every_instance_in_place():
     stage = Usd.Stage.CreateInMemory()
     UsdGeom.SetStageUpAxis(stage, "Z")

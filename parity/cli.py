@@ -10,6 +10,7 @@
   parity manifest FILE.usda [-o manifest.json]
   parity match A.usda B.usda [--json]
   parity rebase FILE.usda -o OUT.usda [--up Y] [--meters-per-unit 0.01]
+  parity ingest MODEL.(usd|usdz|fbx|glb|obj|abc...) -o OUT.usda [--blender EXE]
   parity rules
   parity sample DIR
 """
@@ -244,6 +245,40 @@ def cmd_rebase(args) -> int:
     return 0
 
 
+def cmd_ingest(args) -> int:
+    """Any DCC's model -> the Parity contract (USD directly; other formats via Blender)."""
+    from .ingest import BLENDER_FORMATS, USD_FORMATS, convert_with_blender, ingest_stage
+    from .validate import validate
+    ext = Path(args.file).suffix.lower()
+    out = Path(args.output).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cfg = _config(args, args.file)
+    if ext in BLENDER_FORMATS:
+        proc = convert_with_blender(args.file, str(out), args.blender, args.config)
+        lines = [line for line in proc.stdout.splitlines() if line.startswith("[Parity]")]
+        print("\n".join(lines) or proc.stdout[-2000:])
+        if proc.returncode != 0 or not out.is_file():
+            print(proc.stderr[-2000:], file=sys.stderr)
+            raise SystemExit(f"parity: Blender could not convert {args.file}")
+    elif ext in USD_FORMATS:
+        stage, report = ingest_stage(_open(args.file), cfg, str(out.parent))
+        stage.GetRootLayer().Export(str(out))
+        print(f"ingested {args.file}: {report.summary()}")
+        for item in report.unwrapped:
+            print(f"  baked conversion: {item}")
+        for note in report.notes:
+            print(f"  note: {note}")
+    else:
+        raise SystemExit(f"parity: {ext} files aren't supported (USD: {', '.join(USD_FORMATS)}; "
+                         f"through Blender: {', '.join(BLENDER_FORMATS)})")
+    result = validate(_open(str(out)), cfg)
+    print(result.to_text(color=sys.stdout.isatty()))
+    if not args.no_report:
+        out.with_suffix(".parity.html").write_text(result.to_html(), encoding="utf-8")
+    print(f"wrote {out}")
+    return 0 if result.ok else 1
+
+
 def cmd_sample(args) -> int:
     from .sample import build_sample
     paths = build_sample(args.output)
@@ -323,6 +358,14 @@ def main(argv=None) -> int:
     p.add_argument("--up", choices=["Y", "Z", "y", "z"], help="target up axis (default: parity.toml)")
     p.add_argument("--meters-per-unit", type=float, help="target metersPerUnit (default: parity.toml)")
     p.set_defaults(fn=cmd_rebase)
+
+    p = sub.add_parser("ingest", help="bring a model from any DCC into the Parity contract (USD, or "
+                                      "FBX/glTF/OBJ/Alembic/STL/PLY through Blender)")
+    p.add_argument("file")
+    p.add_argument("-o", "--output", required=True)
+    p.add_argument("--blender", help="Blender executable for non-USD formats (default: PARITY_BLENDER or PATH)")
+    p.add_argument("--no-report", action="store_true", help="don't write the .parity.html validation report")
+    p.set_defaults(fn=cmd_ingest)
 
     p = sub.add_parser("rules", help="list validation rules")
     p.set_defaults(fn=cmd_rules)

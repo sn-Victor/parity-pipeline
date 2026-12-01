@@ -24,7 +24,7 @@ from ..cameras import find_cameras, lens_at, shot_camera
 from ..materials import binding_targets, bound_material, read_material
 from ..materials import find_contract_shader
 from ..schema import GAME_ATTRS_BY_NAME, GAME_BP_NS, MATERIAL_INPUTS_BY_NAME, SUN_ATTR, TOKEN_CHOICES
-from ..rebase import rebase_stage
+from ..rebase import rebase_stage, root_conversion, unwrap
 from .engine import Context, Severity, rule
 
 E, W, I = Severity.ERROR, Severity.WARNING, Severity.INFO
@@ -285,26 +285,28 @@ def gameplay_scale(ctx: Context):
                             "actor: sphere/capsule collision and Blueprint components don't scale non-uniformly.")
 
 
-def _power_of_ten(v: float) -> bool:
-    if v <= 0 or math.isclose(v, 1.0, rel_tol=1e-4):
-        return False
-    e = math.log10(v)
-    return abs(e - round(e)) < 1e-4
-
-
-@rule("X003", "transform", W, "Unit conversion is baked, not left as a scale on the root")
-def root_unit_scale(ctx: Context):
+@rule("X003", "transform", W, "Unit and axis conversion is baked, not left as a transform on the root")
+def root_conversion_transform(ctx: Context):
     for p in ctx.stage.GetPseudoRoot().GetChildren():
         if not p.IsA(UsdGeom.Xformable) or not any(c.IsA(UsdGeom.Mesh) for c in Usd.PrimRange(p)):
             continue
-        m = UsdGeom.Xformable(p).GetLocalTransformation(Usd.TimeCode.Default())
-        s = [Gf.Vec3d(m[i][0], m[i][1], m[i][2]).GetLength() for i in range(3)]
-        if max(s) - min(s) <= 1e-4 * max(s) and _power_of_ten(s[0]):
-            yield ctx.issue("X003", p.GetPath(), f"Root prim is scaled by {s[0]:g}: the exporter converted units "
-                            "with a transform instead of baking them. Unreal will import the meshes "
-                            f"{s[0]:g}x too {'small' if s[0] > 1 else 'big'} on scaled actors, which breaks collision, "
-                            "physics mass and Blueprint spawn scale. Export in project units (parity_blender does "
-                            "this) or bake the scale into the data.")
+        rb = root_conversion(p)
+        if rb is None:
+            continue
+        what = []
+        if not math.isclose(rb.s, 1.0, rel_tol=1e-6):
+            what.append(f"scaled by {rb.s:g}: Unreal will import the meshes {rb.s:g}x too "
+                        f"{'small' if rb.s > 1 else 'big'} on scaled actors, which breaks collision, physics mass "
+                        "and Blueprint spawn scale")
+        if rb.from_up.upper() != rb.to_up.upper():
+            what.append(f"rotated from {rb.from_up}-up: the mesh assets come in lying on their side")
+
+        def fix(prim=p):
+            unwrap(prim)
+        yield ctx.issue("X003", p.GetPath(), "Root prim converts units/axes with a transform instead of baking "
+                        f"them; it is {' and '.join(what)}. Export in project units (parity_blender does this), "
+                        "or let the fix bake it into the data.", fix,
+                        f"bake the {rb.from_up}-up {rb.from_mpu:g} m/unit content into the stage's convention")
 
 
 # ============================================================================ M

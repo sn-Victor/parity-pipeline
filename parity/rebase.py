@@ -149,9 +149,14 @@ def _authored(attr) -> bool:
     return bool(attr) and attr.HasAuthoredValue()
 
 
-def _map_attr(attr: Usd.Attribute, fn) -> bool:
-    """Rewrite every sample (or the default) of attr through fn."""
+def _map_attr(attr: Usd.Attribute, fn, fallback: bool = False) -> bool:
+    """Rewrite every sample (or the default) of attr through fn. fallback=True
+    also authors fn(schema fallback) when the attribute isn't authored: for
+    values in scene units, whose fallback means something else in new units."""
     if not _authored(attr):
+        if fallback and attr and attr.Get() is not None:
+            attr.Set(fn(attr.Get()))
+            return True
         return False
     values = [(t, attr.Get(t)) for t in _times(attr)]
     for t, v in values:
@@ -161,9 +166,11 @@ def _map_attr(attr: Usd.Attribute, fn) -> bool:
 
 
 def _scale_attrs(prim: Usd.Prim, names, s: float) -> None:
-    """Multiply length-valued attributes (floats or Gf vectors) by s."""
+    """Multiply length-valued attributes (floats or Gf vectors) by s, including
+    unauthored ones: a camera's fallback 50 (tenths of a unit) is 50 mm at
+    centimetres but 5 m at metres."""
     for name in names:
-        _map_attr(prim.GetAttribute(name), lambda v: type(v)(v * s))
+        _map_attr(prim.GetAttribute(name), lambda v: type(v)(v * s), fallback=True)
 
 
 def _rebase_vec3_attr(attr, rb: Rebase, scale: bool, normalize: bool = False) -> bool:
@@ -193,12 +200,12 @@ def _xform_parent(prim: Usd.Prim) -> Usd.Prim | None:
 def _rebase_transform(prim: Usd.Prim, rb: Rebase, aimed: bool) -> bool:
     xf = UsdGeom.Xformable(prim)
     ops = xf.GetOrderedXformOps()
-    if not ops:
-        return False
     resets = xf.GetResetXformStack()
     E = rb.R if aimed else Gf.Matrix4d(1.0)
     parent = None if resets else _xform_parent(prim)
     Ep_inv = rb.R_inv if parent is not None and is_aimed(parent) else Gf.Matrix4d(1.0)
+    if not ops and E * Ep_inv == Gf.Matrix4d(1.0):
+        return False          # untransformed, and stays so (a camera under an Xform needs E: below)
 
     times = xf.GetTimeSamples() or [Usd.TimeCode.Default()]
     new = [(t, E * rb.conj(xf.GetLocalTransformation(t)) * Ep_inv) for t in times]
@@ -293,6 +300,33 @@ def _rebase_blendshape(prim: Usd.Prim, rb: Rebase) -> None:
 
 
 # ------------------------------------------------------------------- driver
+def _rebase_prims(prims, rb: Rebase, report: RebaseReport, lens: bool = True) -> None:
+    """lens=False leaves camera lens values alone (they are defined in the
+    stage's units, so a conversion inside the stage doesn't touch them)."""
+    # no Sdf.ChangeBlock: the Usd reads below need composed data, which a
+    # change block defers (and each prim only depends on its own local values)
+    for prim in prims:
+        aimed = is_aimed(prim)
+        if prim.IsA(UsdGeom.Xformable) and _rebase_transform(prim, rb, aimed):
+            report.transforms += 1
+        if prim.IsA(UsdGeom.Gprim) or prim.IsA(UsdGeom.PointInstancer):
+            _rebase_geometry(prim, rb, report)
+        if prim.IsA(UsdGeom.Camera):
+            if lens:
+                _scale_attrs(prim, _CAMERA_LENGTHS, rb.s)
+            report.cameras += 1
+        elif aimed:
+            _scale_attrs(prim, _LIGHT_LENGTHS, rb.s)
+            report.lights += 1
+        if prim.IsA(UsdSkel.Skeleton):
+            _rebase_skeleton(prim, rb)
+            report.skeletons += 1
+        if prim.IsA(UsdSkel.Animation):
+            _rebase_skel_animation(prim, rb)
+        if prim.IsA(UsdSkel.BlendShape):
+            _rebase_blendshape(prim, rb)
+
+
 def rebase_stage(stage: Usd.Stage, up_axis: str, meters_per_unit: float) -> RebaseReport:
     """Bake a change to (up_axis, meters_per_unit) into every prim, then author
     the new stage metadata. Edits go to the stage's current edit target."""
@@ -301,31 +335,71 @@ def rebase_stage(stage: Usd.Stage, up_axis: str, meters_per_unit: float) -> Reba
     rb = Rebase(from_up, from_mpu, up_axis.upper(), meters_per_unit)
     report = RebaseReport(from_up, from_mpu, up_axis.upper(), meters_per_unit)
     if not rb.identity:
-        # no Sdf.ChangeBlock: the Usd reads below need composed data, which a
-        # change block defers (and each prim only depends on its own local values)
-        prims = [p for p in stage.Traverse() if not p.IsInstanceProxy()]
-        for prim in prims:
-            aimed = is_aimed(prim)
-            if prim.IsA(UsdGeom.Xformable) and _rebase_transform(prim, rb, aimed):
-                report.transforms += 1
-            if prim.IsA(UsdGeom.Gprim) or prim.IsA(UsdGeom.PointInstancer):
-                _rebase_geometry(prim, rb, report)
-            if prim.IsA(UsdGeom.Camera):
-                _scale_attrs(prim, _CAMERA_LENGTHS, rb.s)
-                report.cameras += 1
-            elif aimed:
-                _scale_attrs(prim, _LIGHT_LENGTHS, rb.s)
-                report.lights += 1
-            if prim.IsA(UsdSkel.Skeleton):
-                _rebase_skeleton(prim, rb)
-                report.skeletons += 1
-            if prim.IsA(UsdSkel.Animation):
-                _rebase_skel_animation(prim, rb)
-            if prim.IsA(UsdSkel.BlendShape):
-                _rebase_blendshape(prim, rb)
+        _rebase_prims([p for p in stage.Traverse() if not p.IsInstanceProxy()], rb, report)
     UsdGeom.SetStageUpAxis(stage, up_axis.upper())
     UsdGeom.SetStageMetersPerUnit(stage, meters_per_unit)
     return report
+
+
+# ------------------------------------------------- exporter conversion wrappers
+_UNIT_MANTISSAS = (1.0, 2.54, 3.048, 9.144)     # metric, inch, foot, yard (x 10^k)
+
+
+def _unit_ratio(s: float) -> bool:
+    """Is s a ratio between two length units (cm/m = 100, in/cm = 2.54...)?"""
+    if s <= 0:
+        return False
+    for value in (s, 1.0 / s):
+        mantissa = value / 10.0 ** math.floor(math.log10(value) + 1e-9)
+        if any(math.isclose(mantissa, m, rel_tol=1e-4) for m in _UNIT_MANTISSAS):
+            return True
+    return False
+
+
+def root_conversion(prim: Usd.Prim) -> Rebase | None:
+    """When prim's own transform is just an up-axis and/or unit conversion -
+    the rotate(-90) / scale(100) some exporters wrap a scene in - the Rebase it
+    amounts to: from the convention its children are authored in to the
+    stage's. None for any other transform (or none)."""
+    xf = UsdGeom.Xformable(prim)
+    if not xf or not xf.GetOrderedXformOps() or xf.GetResetXformStack() or xf.TransformMightBeTimeVarying():
+        return None
+    m = xf.GetLocalTransformation(Usd.TimeCode.Default())
+    rows = [Gf.Vec3d(m[i][0], m[i][1], m[i][2]) for i in range(3)]
+    s = rows[0].GetLength()
+    if s <= 0 or m.ExtractTranslation().GetLength() > 1e-6 * max(1.0, s) or \
+            any(abs(r.GetLength() - s) > 1e-6 * s for r in rows):
+        return None
+    to_up = UsdGeom.GetStageUpAxis(prim.GetStage())
+    to_mpu = UsdGeom.GetStageMetersPerUnit(prim.GetStage())
+    for from_up in ("Y", "Z"):
+        axes = axis_rotation(from_up, to_up)
+        if all(abs(rows[i][j] / s - axes[i][j]) < 1e-5 for i in range(3) for j in range(3)):
+            if from_up == to_up.upper() and not _unit_ratio(s):
+                return None                   # an ordinary scale, not a unit conversion
+            rb = Rebase(from_up, s * to_mpu, to_up, to_mpu)
+            return None if rb.identity else rb
+    return None
+
+
+def unwrap(prim: Usd.Prim, report: RebaseReport | None = None) -> Rebase | None:
+    """Bake a conversion transform on prim (see root_conversion) into
+    everything below it, and drop it. A viewer shows the same thing; Unreal
+    gets meshes in the stage's units on unscaled actors. Camera lens values are
+    left as authored: USD defines them in the stage's units already."""
+    rb = root_conversion(prim)
+    if rb is None:
+        return None
+    report = report or RebaseReport(rb.from_up, rb.from_mpu, rb.to_up, rb.to_mpu)
+    _rebase_prims([p for p in Usd.PrimRange(prim) if p != prim and not p.IsInstanceProxy()], rb, report,
+                  lens=False)
+    xf = UsdGeom.Xformable(prim)
+    spec = prim.GetStage().GetEditTarget().GetLayer().GetPrimAtPath(prim.GetPath())
+    for op in xf.GetOrderedXformOps():
+        if spec and op.GetAttr().GetName() in spec.properties:
+            prim.RemoveProperty(op.GetAttr().GetName())
+    xf.ClearXformOpOrder()
+    return rb
 
 
 def rebased_copy(stage: Usd.Stage, up_axis: str, meters_per_unit: float) -> Usd.Stage:
@@ -353,4 +427,5 @@ def rebased_file(stage: Usd.Stage, source_path: str, up_axis: str, meters_per_un
             os.remove(path)
 
 
-__all__ = ["rebase_stage", "rebased_copy", "rebased_file", "Rebase", "RebaseReport", "axis_rotation"]
+__all__ = ["rebase_stage", "rebased_copy", "rebased_file", "root_conversion", "unwrap", "Rebase", "RebaseReport",
+           "axis_rotation"]
