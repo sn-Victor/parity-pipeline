@@ -14,12 +14,43 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-MAYA_MODULES = ["parity_maya", "parity_maya.shader", "parity_maya.rig", "parity_maya.gamedata",
+MAYA_MODULES = ["parity_maya", "parity_maya.shader", "parity_maya.rig", "parity_maya.gamedata", "parity_maya.importer",
                 "parity_maya.export", "parity_maya.lookdev", "parity_maya.ui"]
 UNREAL_MODULES = ["parity_unreal", "parity_unreal.compat", "parity_unreal.textures", "parity_unreal.masters",
                   "parity_unreal.materials", "parity_unreal.gameplay", "parity_unreal.lighting",
                   "parity_unreal.cinematics", "parity_unreal.importer", "parity_unreal.lookdev",
                   "parity_unreal.menu"]
+
+
+BLENDER_MODULES = ["parity_blender", "parity_blender.props", "parity_blender.gamedata", "parity_blender.materials",
+                   "parity_blender.rig", "parity_blender.gpu", "parity_blender.engine", "parity_blender.export",
+                   "parity_blender.importer", "parity_blender.lookdev", "parity_blender.ui"]
+
+
+def _stub_blender():
+    """Enough of bpy/gpu/mathutils for the add-on to import outside Blender."""
+    def mod(name, **attrs):
+        m = types.ModuleType(name)
+        m.__dict__.update(attrs)
+        sys.modules[name] = m
+        return m
+    base = {n: type(n, (), {}) for n in ("PropertyGroup", "Operator", "Panel", "UIList", "RenderEngine",
+                                         "Material", "Object", "Light", "Scene", "Image", "Mesh", "SunLight")}
+    bpy_types = mod("bpy.types", **base)
+    bpy_props = mod("bpy.props", **{n: mock.MagicMock(name=n) for n in (
+        "BoolProperty", "CollectionProperty", "EnumProperty", "FloatProperty", "FloatVectorProperty",
+        "IntProperty", "PointerProperty", "StringProperty")})
+    bpy = mod("bpy", types=bpy_types, props=bpy_props, utils=mock.MagicMock(), ops=mock.MagicMock(),
+              data=mock.MagicMock(), context=mock.MagicMock(), path=mock.MagicMock(), app=mock.MagicMock())
+    mod("bpy_extras")
+    mod("bpy_extras.io_utils", ExportHelper=type("ExportHelper", (), {}), ImportHelper=type("ImportHelper", (), {}))
+    mod("mathutils", Matrix=mock.MagicMock(), Vector=mock.MagicMock(), Quaternion=mock.MagicMock())
+    mod("gpu", types=mock.MagicMock(), state=mock.MagicMock(), shader=mock.MagicMock(), platform=mock.MagicMock())
+    mod("gpu_extras")
+    mod("gpu_extras.batch", batch_for_shader=mock.MagicMock())
+    mod("gpu_extras.presets", draw_texture_2d=mock.MagicMock())
+    mod("bmesh")
+    return bpy
 
 
 @pytest.fixture
@@ -47,6 +78,44 @@ def test_unreal_package_imports(module, isolated_modules):
     sys.modules["unreal"] = mock.MagicMock()
     sys.path.insert(0, str(ROOT / "unreal" / "Python"))
     importlib.import_module(module)
+
+
+@pytest.mark.parametrize("module", BLENDER_MODULES)
+def test_blender_package_imports(module, isolated_modules):
+    _stub_blender()
+    sys.path.insert(0, str(ROOT / "blender" / "addons"))
+    importlib.import_module(module)
+
+
+def test_blender_shader_interface_comes_from_the_generated_shader(isolated_modules):
+    """The add-on builds its GPUShaderCreateInfo and packs its uniform buffers
+    from the generated GLSL, so the Python side can't drift from the shader."""
+    _stub_blender()
+    sys.path.insert(0, str(ROOT / "blender" / "addons"))
+    pgpu = importlib.import_module("parity_blender.gpu")
+    from parity.schema import TEXTURE_INPUTS
+    sec = pgpu.sections((ROOT / "shaders" / "build" / "parity_blender.glsl").read_text())
+    assert set(sec) == {"interface", "typedef", "vertex", "fragment"}
+    iface = pgpu.interface(sec["interface"])
+    samplers = [args[-1] for kind, *args in iface if kind == "sampler"]
+    # samplers bind in texture slot order: baseColorTex <-> baseColorTexture...
+    assert [s[:-3] + "Texture" for s in samplers] == list(TEXTURE_INPUTS)
+    assert [args[-1] for kind, *args in iface if kind == "vertex_in"] == ["pos", "nor", "uv", "tan"]
+    frame = pgpu.struct_fields(sec["typedef"], "ParityFrame")
+    mat = pgpu.struct_fields(sec["typedef"], "ParityMaterialParams")
+    assert frame[0] == ("mat4", "viewProj") and len(frame) == 8
+    assert [n for _, n in mat][:2] == ["baseColorMetallic", "surface"] and len(mat) == 7
+    assert "Parity_Shade(" in sec["fragment"] and "Parity_Tonemap(" in sec["fragment"]
+
+
+def test_blender_material_properties_cover_the_contract(isolated_modules):
+    _stub_blender()
+    sys.path.insert(0, str(ROOT / "blender" / "addons"))
+    props = importlib.import_module("parity_blender.props")
+    from parity.schema import GAME_ATTRS, MATERIAL_INPUTS
+    assert set(props.material_annotations()) == {i.name for i in MATERIAL_INPUTS} | {"enabled", "sync_preview"}
+    assert set(props.game_annotations()) == {a.name.split(":", 1)[1] for a in GAME_ATTRS} | {"bp_overrides",
+                                                                                             "bp_index"}
 
 
 def test_maya_gamedata_name_mapping(isolated_modules):
@@ -78,3 +147,18 @@ def test_unreal_png_writer_produces_valid_png(tmp_path, isolated_modules):
     from PIL import Image
     img = Image.open(path)
     assert img.size == (4, 4) and img.getpixel((2, 2)) == (128, 128, 255)
+
+
+def test_maya_importer_dag_paths(isolated_modules):
+    maya = types.ModuleType("maya")
+    maya.cmds = mock.MagicMock()
+    sys.modules.update({"maya": maya, "maya.cmds": maya.cmds})
+    sys.path.insert(0, str(ROOT / "maya"))
+    importer = importlib.import_module("parity_maya.importer")
+    export = importlib.import_module("parity_maya.export")
+    # importing and exporting use the same prim <-> DAG mapping
+    assert importer.dag_path("/World/Props/Crate") == "|World|Props|Crate"
+    assert str(export.prim_path(importer.dag_path("/World/Props/Crate"))) == "/World/Props/Crate"
+    # GeomSubset faces are assigned as runs, not one component per face
+    assert importer.face_ranges([7, 0, 1, 2, 5, 8]) == ["f[0:2]", "f[5]", "f[7:8]"]
+    assert importer.face_ranges([]) == []

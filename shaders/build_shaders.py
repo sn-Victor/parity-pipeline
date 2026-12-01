@@ -258,10 +258,148 @@ void main()
     return "#version 300 es\nprecision highp float;\n" + HEADER + GLSL_PRELUDE + library() + uniforms + main
 
 
+# ------------------------------------------------------------------------ Blender
+# Blender's gpu module builds shaders from a GPUShaderCreateInfo: the interface
+# is declared from Python and the stage sources hold only code. The generated
+# file has four sections that parity_blender.gpu splits on "//@@ <name>":
+#   interface  one "// <kind> <args>" line per entry of BLENDER_INTERFACE. The
+#              add-on builds its GPUShaderCreateInfo from these lines, and
+#              compile_checks() declares the same interface for glslang.
+#   typedef    the uniform buffer structs. Every member is a vec4 or mat4, so
+#              the std140 layout is the plain packed order, which the add-on
+#              reads from the structs (the field lists are the one definition).
+#   vertex, fragment
+# Samplers, like the useTextures components, follow the texture slot order of
+# the contract (parity.schema.TEXTURE_INPUTS).
+BLENDER_FRAME_FIELDS = [
+    ("mat4", "viewProj", "view-projection matrix"),
+    ("vec4", "camPos", "xyz camera position, w = 1 perspective / 0 orthographic"),
+    ("vec4", "camForward", "xyz view direction (orthographic views)"),
+    ("vec4", "sunDirection", "xyz towards the sun (world), w = exposure EV"),
+    ("vec4", "sunColor", "rgb = colour * intensity, w = 1: output scene-linear for Blender's view transform"),
+    ("vec4", "skyColor", "rgb"),
+    ("vec4", "groundColor", "rgb"),
+    ("vec4", "worldUp", "xyz"),
+]
+BLENDER_MATERIAL_FIELDS = [
+    ("vec4", "baseColorMetallic", "rgb baseColor, a metallic"),
+    ("vec4", "surface", "roughness, specular, shadingModel, emissiveIntensity"),
+    ("vec4", "emissive", "rgb emissiveColor, a opacity"),
+    ("vec4", "tilingRamp", "uvTiling.xy, rampSteps, rampSoftness"),
+    ("vec4", "shadowTintRim", "rgb shadowTint, a rimStrength"),
+    ("vec4", "rimColorFlip", "rgb rimColor, a = 1 for DirectX normal maps"),
+    ("vec4", "useTextures", "baseColor, orm, normal, emissive (1 = sample)"),
+]
+BLENDER_INTERFACE = [
+    ("uniform_buf", "0", "ParityFrame", "frame"),
+    ("uniform_buf", "1", "ParityMaterialParams", "mat"),
+    ("push_constant", "MAT4", "model"),
+    ("vertex_in", "0", "VEC3", "pos"),
+    ("vertex_in", "1", "VEC3", "nor"),
+    ("vertex_in", "2", "VEC2", "uv"),
+    ("vertex_in", "3", "VEC4", "tan"),                  # xyz tangent, w bitangent sign
+    ("varying", "VEC3", "worldPos"),
+    ("varying", "VEC3", "worldNormal"),
+    ("varying", "VEC4", "worldTangent"),
+    ("varying", "VEC2", "texCoord"),
+    ("sampler", "0", "FLOAT_2D", "baseColorTex"),
+    ("sampler", "1", "FLOAT_2D", "ormTex"),
+    ("sampler", "2", "FLOAT_2D", "normalTex"),
+    ("sampler", "3", "FLOAT_2D", "emissiveTex"),
+    ("fragment_out", "0", "VEC4", "fragColor"),
+]
+_GLSL_TYPES = {"VEC2": "vec2", "VEC3": "vec3", "VEC4": "vec4", "MAT4": "mat4", "FLOAT_2D": "sampler2D"}
+
+BLENDER_VERTEX = """
+void main()
+{
+    vec4 wp = model * vec4(pos, 1.0);
+    worldPos = wp.xyz;
+    worldNormal = normalize(transpose(inverse(mat3(model))) * nor);
+    worldTangent = vec4(normalize(mat3(model) * tan.xyz), tan.w);
+    texCoord = uv;
+    gl_Position = frame.viewProj * wp;
+}
+"""
+
+BLENDER_MAIN = """
+void main()
+{
+    // Blender images and UVs share a bottom-left origin: no V flip (Maya's OGSFX needs one)
+    vec2 uv = texCoord * mat.tilingRamp.xy;
+    vec3 N = normalize(worldNormal);
+    if (mat.useTextures.z > 0.5) {
+        vec3 tn = texture(normalTex, uv).xyz * 2.0 - 1.0;
+        tn.y = mat.rimColorFlip.w > 0.5 ? -tn.y : tn.y;
+        vec3 T = normalize(worldTangent.xyz);
+        vec3 B = worldTangent.w * cross(N, T);        // MikkTSpace, as Blender and Unreal bake it
+        N = normalize(tn.x * T + tn.y * B + tn.z * N);
+    }
+    vec3 V = frame.camPos.w > 0.5 ? normalize(frame.camPos.xyz - worldPos) : -normalize(frame.camForward.xyz);
+    vec3 L = normalize(frame.sunDirection.xyz);
+
+    vec3 bc = mat.baseColorMetallic.rgb;
+    if (mat.useTextures.x > 0.5) bc *= Parity_SRGBToLinear(texture(baseColorTex, uv).rgb);
+    float ao = 1.0;
+    float m = mat.baseColorMetallic.a;
+    float r = mat.surface.x;
+    if (mat.useTextures.y > 0.5) {
+        vec3 orm = texture(ormTex, uv).rgb;
+        ao = orm.r; r *= orm.g; m *= orm.b;
+    }
+    vec3 em = mat.emissive.rgb * mat.surface.w;
+    if (mat.useTextures.w > 0.5) em *= Parity_SRGBToLinear(texture(emissiveTex, uv).rgb);
+
+    vec3 hdr = Parity_Shade(mat.surface.z, N, V, L, normalize(frame.worldUp.xyz),
+                            frame.sunColor.rgb, frame.skyColor.rgb, frame.groundColor.rgb,
+                            bc, m, r, mat.surface.y, ao, em,
+                            mat.tilingRamp.z, mat.tilingRamp.w, mat.shadowTintRim.rgb,
+                            mat.shadowTintRim.a, mat.rimColorFlip.rgb);
+    vec3 display = Parity_Tonemap(hdr, frame.sunDirection.w);
+    // The interactive viewport goes through Blender's display transform (view
+    // "Standard"), which applies the sRGB encoding again: hand it linear values.
+    fragColor = vec4(frame.sunColor.w > 0.5 ? Parity_SRGBToLinear(display) : display, 1.0);
+}
+"""
+
+
+def _struct(name: str, fields) -> str:
+    body = "".join(f"    {t} {n};   // {doc}\n" for t, n, doc in fields)
+    return f"struct {name} {{\n{body}}};\n"
+
+
+def _guarded_prelude() -> str:
+    """Blender may already define some of these macros; only add missing ones."""
+    out = ""
+    for line in GLSL_PRELUDE.splitlines():
+        if line.startswith("#define"):
+            name = line.split()[1].split("(")[0]
+            out += f"#ifndef {name}\n{line}\n#endif\n"
+    return out
+
+
+def _blender_sections() -> dict[str, str]:
+    return {
+        "interface": "".join(f"// {' '.join(entry)}\n" for entry in BLENDER_INTERFACE),
+        "typedef": _struct("ParityFrame", BLENDER_FRAME_FIELDS) + _struct("ParityMaterialParams",
+                                                                         BLENDER_MATERIAL_FIELDS),
+        "vertex": BLENDER_VERTEX,
+        "fragment": _guarded_prelude() + library() + BLENDER_MAIN,
+    }
+
+
+def build_blender() -> str:
+    """Viewport shader for parity_blender's render engine (Blender 4.2+, any GPU backend)."""
+    sections = _blender_sections()
+    return (HEADER + "// Parity viewport shader for Blender (parity_blender.gpu). Sections: "
+            + ", ".join(sections) + ".\n" + "".join(f"//@@ {name}\n{text}" for name, text in sections.items()))
+
+
 TARGETS = {
     "parity_viewport.ogsfx": build_ogsfx,
     "ParityShade.custom.hlsl": build_unreal_custom,
     "parity_webgl.frag": build_webgl,
+    "parity_blender.glsl": build_blender,
 }
 
 
@@ -270,7 +408,7 @@ def build(out_dir: Path = BUILD) -> dict[str, Path]:
     written = {}
     for name, fn in TARGETS.items():
         path = out_dir / name
-        path.write_text(fn())
+        path.write_text(fn(), encoding="utf-8", newline="\n")      # the same bytes on every OS
         written[name] = path
     return written
 
@@ -302,6 +440,20 @@ def compile_checks() -> list[tuple[str, bool, str]]:
             + "), 1.0); }\n"
         ),
     }
+    # Blender: the interface section declared the way GPUShaderCreateInfo does, as desktop GLSL 4.30
+    sec = _blender_sections()
+    decl: dict[str, list] = {}
+    for kind, *args in BLENDER_INTERFACE:
+        decl.setdefault(kind, []).append(args)
+
+    def glsl(qualifier, entries):
+        return "".join(f"{qualifier} {_GLSL_TYPES[e[-2]]} {e[-1]};\n" for e in entries)
+    head = ("#version 430 core\n" + sec["typedef"]
+            + "".join(f"layout(std140) uniform {t}_block {{ {t} {n}; }};\n" for _, t, n in decl["uniform_buf"])
+            + glsl("uniform", decl["push_constant"]))
+    cases["blender.vert"] = head + glsl("in", decl["vertex_in"]) + glsl("out", decl["varying"]) + sec["vertex"]
+    cases["blender.frag"] = (head + glsl("uniform", decl["sampler"]) + glsl("in", decl["varying"])
+                             + glsl("out", decl["fragment_out"]) + sec["fragment"])
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         for name, code in cases.items():
@@ -319,7 +471,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="compile every target with glslang")
     args = ap.parse_args(argv)
-    for name, path in build().items():
+    for path in build().values():
         print(f"wrote {path.relative_to(HERE.parent)}")
     if args.check:
         ok = True

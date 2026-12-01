@@ -1,0 +1,480 @@
+"""Parity tests that run inside Blender (no pytest needed).
+
+    blender -b --factory-startup --python blender/tests/run_blender_tests.py -- \
+        --out OUT_DIR [--sample SAMPLE_DIR] [--only NAME ...]
+
+Writes OUT_DIR/results.json and exits 1 if anything failed. tests/test_blender.py
+runs this when a Blender executable is available (PARITY_BLENDER=...).
+
+What is proven here, without Maya or Unreal:
+  * a Blender scene exports to the same Unreal manifest as the same scene built
+    the way a Maya artist would (Y-up, cm, TRS) - independently constructed
+  * Maya-authored assets imported into Blender and exported again give Unreal
+    exactly what the Maya file did
+  * Blender's GPU runs the generated viewport shader to within rounding of the
+    NumPy reference (and through the F12 render + colour management path)
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+
+import bpy
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+sys.path.insert(0, os.path.join(REPO, "blender", "addons"))
+sys.path.insert(0, REPO)
+
+import parity_blender  # noqa: E402
+
+parity_blender.register()
+
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade  # noqa: E402
+
+from parity.config import ProjectConfig  # noqa: E402
+from parity.gamedata import write_game_data  # noqa: E402
+from parity.lighting import author_rig  # noqa: E402
+from parity.manifest import build_manifest, diff_manifests, manifest_json  # noqa: E402
+from parity.materials import ParityMaterial, author_material, bind  # noqa: E402
+from parity.schema import SHOT_CAMERA_ATTR, SHOT_LAYER_KEY, LightingRig  # noqa: E402
+from parity_blender import export, gamedata, importer, materials, rig  # noqa: E402
+
+ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+
+
+def _arg(name, default=None):
+    return ARGS[ARGS.index(name) + 1] if name in ARGS else default
+
+
+OUT = os.path.abspath(_arg("--out", os.path.join(bpy.app.tempdir, "parity_blender_tests")))
+SAMPLE = _arg("--sample")
+ONLY = [ARGS[i + 1] for i, a in enumerate(ARGS) if a == "--only"]
+os.makedirs(OUT, exist_ok=True)
+CFG = ProjectConfig()            # Y-up, cm, 24 fps: the Maya/Unreal defaults
+
+TESTS = []
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+class Skip(Exception):
+    pass
+
+
+def reset_scene():
+    """Empty the file without unloading the add-on."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if not hasattr(bpy.types.Material, "parity"):
+        parity_blender.register()
+    scene = bpy.context.scene
+    scene.render.fps, scene.render.fps_base = 24, 1.0
+    scene.frame_start, scene.frame_end = 1, 10
+    return scene
+
+
+def assert_match(a: dict, b: dict, label: str):
+    diffs = diff_manifests(a, b)
+    if diffs:
+        with open(os.path.join(OUT, f"{label}_A.json"), "w") as f:
+            f.write(manifest_json(a))
+        with open(os.path.join(OUT, f"{label}_B.json"), "w") as f:
+            f.write(manifest_json(b))
+        raise AssertionError(f"{label}: {len(diffs)} difference(s):\n  " + "\n  ".join(diffs[:25]))
+
+
+# ===================================================================== scenes
+def build_blender_scene():
+    """A small production-shaped scene, authored the Blender way (Z-up, metres)."""
+    scene = reset_scene()
+    scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
+
+    def empty(name, loc=(0, 0, 0), rot_z=0.0, parent=None):
+        obj = bpy.data.objects.new(name, None)
+        scene.collection.objects.link(obj)
+        obj.location, obj.rotation_euler = loc, (0.0, 0.0, rot_z)
+        obj.parent = parent
+        return obj
+
+    world = empty("World")
+    props = empty("Props", (1, 2, 0), math.radians(30), world)
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
+    crate = bpy.context.object
+    crate.name = "Crate"
+    crate.parent = props
+    crate.location, crate.rotation_euler = (2, 3, 0.5), (0, 0, 0.5)
+    mi_crate = materials.create_material("MI_Crate", [crate], baseColor=(0.5, 0.35, 0.2), roughness=0.7)
+    mi_metal = materials.create_material("MI_Metal", None, baseColor=(0.56, 0.57, 0.58), metallic=1.0,
+                                         roughness=0.3)
+    crate.data.materials.append(mi_metal)
+    for i, poly in enumerate(crate.data.polygons):
+        poly.material_index = 1 if i == 0 else 0
+    assert crate.data.materials[0] == mi_crate
+    gamedata.set_game_data(crate, collision="box", simulatePhysics=True, mass=35.0, lodGroup="SmallProp",
+                           tags=["Breakable", "Prop.Crate"])
+
+    door = empty("Door", (-4, 1, 0), math.radians(90), world)
+    gamedata.set_game_data(door, blueprint="/Game/Parity/Blueprints/BP_Door", tags=["Interactable", "Door.Locked"],
+                           bp_OpenAngle=95.0, bp_RequiredKey="Key_Vault")
+    start = empty("PlayerStart", (0, -3, 0), 0.0, world)
+    gamedata.set_game_data(start, spawnPoint="player")
+
+    cam_data = bpy.data.cameras.new("shotCamShape")
+    cam_data.lens, cam_data.sensor_width = 35.0, 36.0
+    cam_data.clip_start, cam_data.clip_end = 0.1, 1000.0
+    cam_data.dof.use_dof, cam_data.dof.focus_distance, cam_data.dof.aperture_fstop = True, 7.5, 2.8
+    cam = bpy.data.objects.new("shotCam", cam_data)
+    scene.collection.objects.link(cam)
+    cam.parent = world
+    cam.rotation_euler = (math.radians(90), 0, 0)
+    for frame, x in ((1, 0.0), (10, 1.0)):
+        cam.location = (x, -10, 2)
+        cam.keyframe_insert("location", frame=frame)
+    _linear_keys(cam)
+    scene.camera = cam
+    scene.parity.shot, scene.parity.sequence, scene.parity.camera = "sh010", "sq01", cam
+    rig.create_rig(scene)
+    return scene
+
+
+def _linear_keys(obj):
+    action = obj.animation_data.action
+    curves = getattr(action, "fcurves", None)
+    if curves is None:                    # Blender 5 layered actions
+        curves = [c for layer in action.layers for strip in layer.strips
+                  for bag in strip.channelbags for c in bag.fcurves]
+    for fc in curves:
+        for kp in fc.keyframe_points:
+            kp.interpolation = "LINEAR"
+
+
+def build_maya_equivalent(path: str) -> Usd.Stage:
+    """The same scene, written the way mayaUSD + parity_maya would: Y-up,
+    centimetres, translate/rotate ops. Built by hand from the scene description
+    (not via parity.rebase), so it is an independent check of the conversion."""
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+    stage.SetTimeCodesPerSecond(24)
+    stage.SetFramesPerSecond(24)
+    stage.SetStartTimeCode(1)
+    stage.SetEndTimeCode(10)
+
+    def xform(path, t=(0, 0, 0), ry=0.0, kind=UsdGeom.Xform):
+        p = kind.Define(stage, path)
+        api = UsdGeom.XformCommonAPI(p)
+        api.SetTranslate(Gf.Vec3d(*t))
+        api.SetRotate(Gf.Vec3f(0, ry, 0))
+        return p
+
+    world = xform("/World")
+    stage.SetDefaultPrim(world.GetPrim())
+    xform("/World/Props", (100, 0, -200), 30.0)          # Blender (1, 2, 0) m, 30 deg about up
+    crate = xform("/World/Props/Crate", (200, 50, -300), math.degrees(0.5), UsdGeom.Mesh)
+    pts = [(x, y, z) for x in (-50, 50) for y in (-50, 50) for z in (-50, 50)]
+    crate.CreatePointsAttr(pts)
+    crate.CreateFaceVertexCountsAttr([4] * 6)
+    crate.CreateFaceVertexIndicesAttr([0, 1, 3, 2, 4, 6, 7, 5, 0, 4, 5, 1, 2, 3, 7, 6, 0, 2, 6, 4, 1, 5, 7, 3])
+    mi_crate = author_material(stage, "/World/Materials/MI_Crate", ParityMaterial(
+        "MI_Crate", {"baseColor": (0.5, 0.35, 0.2), "roughness": 0.7}))
+    mi_metal = author_material(stage, "/World/Materials/MI_Metal", ParityMaterial(
+        "MI_Metal", {"baseColor": (0.56, 0.57, 0.58), "metallic": 1.0, "roughness": 0.3}))
+    bind(crate.GetPrim(), mi_crate)
+    api = UsdShade.MaterialBindingAPI(crate)
+    s_metal = api.CreateMaterialBindSubset("MI_Metal", [0])
+    s_crate = api.CreateMaterialBindSubset("MI_Crate", [1, 2, 3, 4, 5])
+    bind(s_metal.GetPrim(), mi_metal)
+    bind(s_crate.GetPrim(), mi_crate)
+    write_game_data(crate.GetPrim(), {"game:collision": "box", "game:simulatePhysics": True, "game:mass": 35.0,
+                                      "game:lodGroup": "SmallProp", "game:tags": ["Breakable", "Prop.Crate"]})
+    door = xform("/World/Door", (-400, 0, -100), 90.0)
+    write_game_data(door.GetPrim(), {"game:blueprint": "/Game/Parity/Blueprints/BP_Door",
+                                     "game:tags": ["Interactable", "Door.Locked"],
+                                     "game:bp:OpenAngle": 95.0, "game:bp:RequiredKey": "Key_Vault"})
+    start = xform("/World/PlayerStart", (0, 0, 300))
+    write_game_data(start.GetPrim(), {"game:spawnPoint": "player"})
+
+    cam = UsdGeom.Camera.Define(stage, "/World/shotCam")
+    t_op = cam.AddTranslateOp()
+    for f in range(1, 11):                               # linear keys, x 0 -> 1 m
+        t_op.Set(Gf.Vec3d(100.0 * (f - 1) / 9.0, 200, 1000), f)
+    cam.CreateFocalLengthAttr(35.0)
+    cam.CreateHorizontalApertureAttr(36.0)
+    cam.CreateVerticalApertureAttr(20.25)
+    cam.CreateClippingRangeAttr(Gf.Vec2f(10, 100000))
+    cam.CreateFocusDistanceAttr(750.0)
+    cam.CreateFStopAttr(2.8)
+    cam.GetPrim().CreateAttribute(SHOT_CAMERA_ATTR, Sdf.ValueTypeNames.Bool, custom=True).Set(True)
+    author_rig(stage, LightingRig(), "/World/Lighting")
+    stage.GetRootLayer().customLayerData = {SHOT_LAYER_KEY: {"shot": "sh010", "sequence": "sq01",
+                                                             "camera": "/World/shotCam", "schemaVersion": 1}}
+    stage.GetRootLayer().Save()
+    return stage
+
+
+# ====================================================================== tests
+@test
+def blender_export_matches_maya_equivalent():
+    build_blender_scene()
+    path = os.path.join(OUT, "blender_shot.usda")
+    report = export.export_usd(path, selection=False, config=CFG)
+    assert report.ok, report.to_text()
+    stage = Usd.Stage.Open(path)
+    assert UsdGeom.GetStageUpAxis(stage) == "Y" and UsdGeom.GetStageMetersPerUnit(stage) == 0.01
+    maya = build_maya_equivalent(os.path.join(OUT, "maya_equivalent.usda"))
+    assert_match(build_manifest(stage, CFG), build_manifest(maya, CFG), "blender_vs_maya")
+    return f"{len(build_manifest(stage)['actors'])} actors, {report.summary()}"
+
+
+@test
+def export_has_no_root_conversion_transform():
+    stage = Usd.Stage.Open(os.path.join(OUT, "blender_shot.usda"))
+    world = UsdGeom.Xformable(stage.GetPrimAtPath("/World")).GetLocalTransformation()
+    assert world == Gf.Matrix4d(1.0), f"root carries a conversion transform: {world}"
+    crate = UsdGeom.Mesh(stage.GetPrimAtPath("/World/Props/Crate"))
+    assert max(abs(c) for p in crate.GetPointsAttr().Get() for c in p) == 50.0
+    assert not stage.GetPrimAtPath("/_materials"), "Blender's material scope should be replaced"
+    assert all(not a.GetName().startswith("userProperties:blender") for p in stage.Traverse()
+               for a in p.GetAttributes())
+    return "geometry baked to cm, no root scale, no Blender leftovers"
+
+
+@test
+def game_data_round_trips_through_blender_properties():
+    reset_scene()
+    obj = bpy.data.objects.new("Thing", None)
+    bpy.context.scene.collection.objects.link(obj)
+    data = {"game:blueprint": "/Game/BP/BP_Chest", "game:tags": ["Loot", "Chest.Gold"], "game:mass": 12.5,
+            "game:simulatePhysics": True, "game:bp:Gold": 250, "game:bp:Locked": True, "game:bp:Owner": "npc_7",
+            "game:bp:Offset": (1.0, 2.0, 3.0)}
+    gamedata.apply_game_data(obj, data)
+    from parity.gamedata import canonical
+    back = canonical(gamedata.read_game_data(obj))
+    assert back == canonical(data), (back, canonical(data))
+    return "Blueprint overrides keep int/bool/str/vector types"
+
+
+@test
+def maya_assets_import_and_reexport_identically():
+    if not SAMPLE:
+        raise Skip("no --sample dir (tests/test_blender.py generates it)")
+    lines = []
+    for name in ("crate", "door", "lamp"):
+        src = os.path.join(SAMPLE, "assets", f"{name}.usda")
+        reset_scene()
+        info = importer.import_usd(src)
+        out = os.path.join(OUT, f"roundtrip_{name}.usda")
+        report = export.export_usd(out, selection=False, config=CFG)
+        errors = [i for i in report.issues if i.severity.name == "ERROR"]
+        assert not errors, f"{name}: " + "; ".join(f"{i.rule} {i.path} {i.message}" for i in errors)
+        a = build_manifest(Usd.Stage.Open(src), CFG, include_shot=False)
+        b = build_manifest(Usd.Stage.Open(out), CFG, include_shot=False)
+        assert_match(a, b, f"roundtrip_{name}")
+        lines.append(f"{name}: {info['objects']} objects, {info['materials']} materials")
+    return "; ".join(lines)
+
+
+@test
+def blender_reimport_round_trip():
+    src = os.path.join(OUT, "blender_shot.usda")
+    if not os.path.isfile(src):
+        raise Skip("blender_export_matches_maya_equivalent did not run")
+    reset_scene()
+    importer.import_usd(src)
+    out = os.path.join(OUT, "blender_shot_reexport.usda")
+    report = export.export_usd(out, selection=False, config=CFG)
+    assert report.ok, report.to_text()
+    assert_match(build_manifest(Usd.Stage.Open(src), CFG), build_manifest(Usd.Stage.Open(out), CFG),
+                 "blender_reimport")
+    return "export -> import -> export is lossless for Unreal (shot camera included)"
+
+
+@test
+def principled_materials_convert_to_the_contract():
+    reset_scene()
+    mat = bpy.data.materials.new("M_Principled")
+    if hasattr(mat, "use_nodes"):
+        try:
+            mat.use_nodes = True
+        except (AttributeError, TypeError):
+            pass
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (0.2, 0.4, 0.6, 1.0)
+    bsdf.inputs["Metallic"].default_value = 1.0
+    bsdf.inputs["Roughness"].default_value = 0.25
+    bsdf.inputs["Specular IOR Level"].default_value = 0.4
+    bsdf.inputs["Emission Color"].default_value = (1.0, 0.5, 0.0, 1.0)
+    bsdf.inputs["Emission Strength"].default_value = 2.0
+    pm = materials.read_material(mat)
+    want = {"baseColor": (0.2, 0.4, 0.6), "metallic": 1.0, "roughness": 0.25, "specular": 0.4,
+            "emissiveColor": (1.0, 0.5, 0.0), "emissiveIntensity": 2.0}
+    for k, v in want.items():
+        got = pm.get(k)
+        ok = all(abs(a - b) < 1e-5 for a, b in zip(got, v)) if isinstance(v, tuple) else abs(got - v) < 1e-5
+        assert ok, f"{k}: {got} != {v}"
+    # a texture on Base Color: the viewport read leaves files alone, Convert keeps the very image
+    image = bpy.data.images.new("T_Albedo", 8, 8)
+    tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    tex.image = image
+    mat.node_tree.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    shading = materials.read_material(mat, textures=False)
+    assert shading.get("baseColor") == (1.0, 1.0, 1.0) and "baseColorTexture" not in shading.values
+    materials.convert_to_parity(mat)
+    assert mat.parity.enabled and abs(mat.parity.roughness - 0.25) < 1e-6
+    assert mat.parity.baseColorTexture == image
+    return "Principled values and textures become the contract (and Parity materials on request)"
+
+
+@test
+def preview_network_updates_values_in_place():
+    """Dragging a slider must not rebuild the EEVEE/Cycles node tree (EEVEE
+    would recompile the shader on every tick); a new texture slot does."""
+    reset_scene()
+    mat = materials.create_material("MI_Preview", None, baseColor=(0.8, 0.2, 0.1), roughness=0.4)
+    nodes = mat.node_tree.nodes
+    bsdf = nodes["Parity BSDF"]
+    mat.parity.roughness = 0.9
+    mat.parity.opacityMode = "translucent"
+    mat.parity.opacity = 0.3
+    assert nodes["Parity BSDF"] == bsdf, "a value change rebuilt the node tree"
+    assert abs(bsdf.inputs["Roughness"].default_value - 0.9) < 1e-6
+    assert abs(bsdf.inputs["Alpha"].default_value - 0.3) < 1e-6
+    mat.parity.opacityMode = "opaque"
+    assert abs(bsdf.inputs["Alpha"].default_value - 1.0) < 1e-6
+    image = bpy.data.images.new("T_Base", 4, 4)
+    mat.parity.baseColorTexture = image
+    tex = nodes.get("Parity baseColorTexture")
+    assert tex is not None and tex.image == image, "a new texture slot didn't add its node"
+    assert tex.outputs["Color"].links[0].to_node == nodes["Parity Base Color Tint"]
+    mat.parity.baseColor = (0.1, 0.2, 0.3)
+    assert nodes.get("Parity baseColorTexture") == tex
+    tint = materials._socket(nodes["Parity Base Color Tint"].inputs, "B_Color").default_value
+    assert all(abs(a - b) < 1e-6 for a, b in zip(tint, (0.1, 0.2, 0.3)))
+    return "values update the existing nodes; texture slots rebuild"
+
+
+@test
+def rig_aims_a_parented_sun_in_world_space():
+    scene = reset_scene()
+    holder = bpy.data.objects.new("Holder", None)
+    scene.collection.objects.link(holder)
+    holder.rotation_euler = (math.radians(30), math.radians(-50), math.radians(110))
+    sun = rig.create_rig(scene)
+    sun.parent = holder
+    bpy.context.view_layer.update()
+    want = LightingRig(sun_direction=(0.3, -0.5, 0.81))
+    rig.apply_rig(sun, want)
+    bpy.context.view_layer.update()
+    got = rig.read_rig(scene).sun_direction
+    norm = math.sqrt(sum(c * c for c in want.sun_direction))
+    assert all(abs(g - w / norm) < 1e-5 for g, w in zip(got, want.sun_direction)), (got, want.sun_direction)
+    return "the rig's direction is the sun's world direction, whatever it is parented to"
+
+
+def _gpu_available() -> bool:
+    try:
+        from parity_blender import gpu as pgpu
+        pgpu.shader()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"GPU unavailable: {exc}")
+        return False
+
+
+@test
+def viewport_shader_matches_reference_on_gpu():
+    if not _gpu_available():
+        raise Skip("no GPU context (Blender 4.x in background mode); run without -b")
+    from parity.shading.compare import ball_mask, compare
+    from parity.shading.reference import render_ball, save_png, to_uint8
+    from parity.testdata import MATERIAL_LIBRARY
+    from parity_blender import gpu as pgpu
+    size = 128
+    rig_blender = rig.default_rig_blender()
+    worst = (0.0, "")
+    for name, values in MATERIAL_LIBRARY.items():
+        pm = ParityMaterial(name, dict(values))
+        ref = to_uint8(render_ball(pm, rig_blender, size, up_axis="Z"))
+        cap = pgpu.render_ball(pm, rig_blender, size)
+        save_png(cap, os.path.join(OUT, f"gpu_{name}.png"))
+        r = compare(ref, cap, mask=ball_mask(size))
+        assert r.mean_de < 0.5 and r.p99_de < 1.5, f"{name}: {r.summary()}"
+        worst = max(worst, (r.max_de, name))
+    import gpu
+    return f"9 materials on {gpu.platform.backend_type_get()}, worst max ΔE {worst[0]:.2f} ({worst[1]})"
+
+
+@test
+def f12_render_through_color_management_matches_reference():
+    if not _gpu_available():
+        raise Skip("no GPU context")
+    from parity.shading.compare import ball_mask, compare
+    from parity.shading.reference import render_ball, to_uint8
+    from parity.testdata import MATERIAL_LIBRARY
+    from parity_blender import gpu as pgpu
+    scene = reset_scene()
+    size = 128
+    rig.create_rig(scene)
+    obj = bpy.data.objects.new("Ball", pgpu.sphere_mesh("ball_f12"))
+    scene.collection.objects.link(obj)
+    materials.create_material("MI_Gold", [obj], **MATERIAL_LIBRARY["gold"])
+    cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
+    cam.data.type, cam.data.ortho_scale = "ORTHO", 2.0
+    cam.data.clip_start, cam.data.clip_end = 0.1, 100
+    cam.location, cam.rotation_euler = (0, -10, 0), (math.radians(90), 0, 0)
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    scene.render.engine = "PARITY"
+    scene.render.resolution_x = scene.render.resolution_y = size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_depth = "8"
+    path = os.path.join(OUT, "f12_gold.png")
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+    cap = pgpu.image_rgb8(bpy.data.images.load(path))
+    pm = ParityMaterial("gold", dict(MATERIAL_LIBRARY["gold"]))
+    ref = to_uint8(render_ball(pm, rig.read_rig(scene), size, up_axis="Z"))
+    r = compare(ref, cap, mask=ball_mask(size, erode_px=3.0))
+    assert r.mean_de < 1.0, f"F12 via view transform 'Standard': {r.summary()}"
+    return f"engine render + Standard view transform: {r.summary()}"
+
+
+# ===================================================================== runner
+def main():
+    results, failed = [], 0
+    for fn in TESTS:
+        if ONLY and fn.__name__ not in ONLY:
+            continue
+        t0 = time.time()
+        try:
+            detail = fn() or ""
+            status = "PASS"
+        except Skip as exc:
+            status, detail = "SKIP", str(exc)
+        except Exception as exc:  # noqa: BLE001
+            status, detail = "FAIL", f"{exc}\n{traceback.format_exc()}"
+            failed += 1
+        results.append({"test": fn.__name__, "status": status, "detail": detail,
+                        "seconds": round(time.time() - t0, 2)})
+        print(f"[{status}] {fn.__name__}: {detail.splitlines()[0] if detail else ''}")
+        if status == "FAIL":
+            print(detail)
+    summary = {"blender": bpy.app.version_string, "background": bpy.app.background, "results": results}
+    with open(os.path.join(OUT, "results.json"), "w") as f:
+        json.dump(summary, f, indent=2)
+    print(f"{len(results) - failed}/{len(results)} passed or skipped; results in {OUT}")
+    return failed
+
+
+if __name__ == "__main__":
+    code = main()
+    sys.stdout.flush()
+    os._exit(1 if code else 0)

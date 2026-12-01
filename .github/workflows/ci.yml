@@ -13,13 +13,37 @@ jobs:
           sudo apt-get update && sudo apt-get install -y glslang-tools
           pip install -e ".[dev]"
           python -m playwright install --with-deps chromium
-      - name: Shaders are generated and compile (GLSL 4.1, GLSL ES 3.0, HLSL)
+      - name: Shaders are generated and compile (GLSL 4.1, GLSL ES 3.0, HLSL, Blender GLSL 4.3)
         run: |
           python shaders/build_shaders.py --check
           git diff --exit-code shaders/build
-      - name: Tests (core, validator, GPU shader parity, DCC import smoke tests)
+      - name: Tests (core, rebase, publish, validator, GPU shader parity, DCC import smoke tests)
         run: pytest -q
       - name: Sample shot validates
         run: |
           parity sample /tmp/demo
           parity validate /tmp/demo/shots/sq01/sh010/sh010.usda
+
+  blender:
+    # The Blender side end to end, headless: export == the same scene built
+    # Maya-style, Maya assets survive Blender, round trips are lossless.
+    # (GPU checks skip on runners without a GPU; run them locally.)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        blender: ["4.5/blender-4.5.17", "5.3/blender-5.3.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          pip install -e ".[dev]"
+          curl -sSfL "https://download.blender.org/release/Blender${{ matrix.blender }}-linux-x64.tar.xz" | tar -xJ -C /opt
+          echo "PARITY_BLENDER=$(ls -d /opt/blender-*/blender)" >> "$GITHUB_ENV"
+      - name: In-Blender tests
+        run: pytest -q tests/test_blender.py -rs
