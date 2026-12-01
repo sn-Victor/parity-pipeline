@@ -150,6 +150,7 @@ GAME_TOKEN_CHOICES = {"game:collision": COLLISION_TYPES, "game:lodGroup": LOD_GR
 # ----------------------------------------------------------------------------
 SHOT_CAMERA_ATTR = "parity:shotCamera"   # bool on the Camera prim used for the cut
 SHOT_LAYER_KEY = "parity"                # customLayerData dictionary key
+PROVENANCE_KEY = "paritySource"          # customLayerData: the DCC a Parity export came from
 # customLayerData["parity"] = {"shot": "sh010", "sequence": "sq01",
 #                              "schemaVersion": 1, "camera": "/World/Cameras/shotCam"}
 
@@ -168,4 +169,5 @@ class LightingRig:
     sky_color: tuple[float, float, float] = (0.35, 0.45, 0.65)
     ground_color: tuple[float, float, float] = (0.15, 0.13, 0.12)
     exposure: float = -1.0              # EV; the ACES fit expects ~-0.7 EV of pre-exposure
+    sun_angle: float = 0.53             # degrees: the sun disk's diameter (UsdLux angle, Unreal LightSourceAngle)
     extra: dict = field(default_factory=dict)

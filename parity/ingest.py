@@ -15,13 +15,16 @@ USD exporters without the Parity packages - comes in through here:
      the data: Unreal gets unscaled actors and assets in real units; a root
      the exporter generated just to hold them is dissolved
   4. prim names Unreal can't use (a leading underscore or digit) are fixed
-  5. bake the file's up axis and units into the project's (parity.rebase)
-  6. every bound material gets the Parity contract, read from its
-     UsdPreviewSurface network, textures included (the preview stays as the
-     fallback for other tools)
-  7. game data: canonical game:* attributes, also from Maya-style game_*
+  5. lights in the form Unreal reads: an exporter's own conventions undone
+     (Blender's sun), normalize folded into the intensity (parity.lighting)
+  6. bake the file's up axis and units into the project's (parity.rebase)
+  7. every bound material gets the Parity contract, read from its MaterialX,
+     UsdPreviewSurface or MDL OmniPBR network, textures included (the
+     original networks stay for other tools); occlusion, roughness and
+     metallic that aren't one ORM texture are packed into one
+  8. game data: canonical game:* attributes, also from Maya-style game_*
      user properties (what parity_maya writes, and what survives FBX)
-  8. 'st' UVs, a default prim
+  9. 'st' UVs, a default prim
 
 FBX, glTF, OBJ, Alembic, STL and PLY go through Blender first (Blender's
 importers, then parity_blender's exporter), so they land on the same path.
@@ -41,7 +44,17 @@ from pxr import Sdf, Usd, UsdGeom, UsdLux
 
 from .config import ProjectConfig
 from .gamedata import canonical, from_dcc_properties, read_game_data, write_game_data
-from .materials import add_contract, binding_targets, bound_material, find_contract_shader, read_material
+from .images import ImageReadError
+from .lighting import blender_exporter_lights, denormalize_lights, exporter_of, find_sun, flag_sun
+from .materials import (
+    add_contract,
+    binding_targets,
+    bound_material,
+    find_contract_shader,
+    pack_orm,
+    read_material,
+    unreadable_network,
+)
 from .publish import ensure_st
 from .rebase import RebaseReport, rebase_stage, unwrap
 
@@ -59,11 +72,16 @@ class IngestReport:
     renamed: list[str] = field(default_factory=list)        # "old -> new"
     rebase: RebaseReport | None = None
     materials: list[str] = field(default_factory=list)      # materials given the contract
+    textures: list[str] = field(default_factory=list)       # ORM textures packed for them
+    lights: list[str] = field(default_factory=list)         # light conversions applied
     game_data: list[str] = field(default_factory=list)      # prims with game data
     notes: list[str] = field(default_factory=list)          # what couldn't be carried over
 
     def summary(self) -> str:
         parts = [f"{len(self.materials)} material(s) to the contract", f"{len(self.game_data)} with game data"]
+        if self.textures:
+            parts.insert(1, f"{len(self.textures)} ORM texture(s) packed")
+        parts += self.lights
         for items, what in ((self.renamed, "renamed"), (self.dissolved, "generated root(s) dissolved"),
                             (self.unwrapped, "root conversion transform(s) baked"),
                             (self.merged, "transform+shape pair(s) merged")):
@@ -208,8 +226,24 @@ def _relative_assets(layer: Sdf.Layer, out_dir: str) -> None:
     layer.Traverse(Sdf.Path.absoluteRootPath, visit)
 
 
-def _contract_materials(stage: Usd.Stage, report: IngestReport) -> None:
-    seen = set()
+def _lights(stage: Usd.Stage, exporter, report: IngestReport) -> None:
+    if exporter and exporter[0] == "blender":
+        version = ".".join(map(str, exporter[1]))
+        if exporter[1] >= (4, 5):
+            if blender_exporter_lights(stage):
+                report.lights.append(f"Blender {version} suns back to Strength")
+        elif any(p.HasAPI(UsdLux.LightAPI) for p in stage.Traverse()):
+            report.notes.append(f"lights from Blender {version}'s exporter are taken as written "
+                                "(its conventions are checked for 4.5 and later)")
+    folded = denormalize_lights(stage)
+    if folded:
+        report.lights.append(f"{len(folded)} normalized light(s) folded into their intensity")
+    if find_sun(stage, flagged_only=True) is None and flag_sun(stage) is not None:
+        report.lights.append(f"{find_sun(stage).GetPath()} is the rig's sun")
+
+
+def _contract_materials(stage: Usd.Stage, report: IngestReport, out_dir: str | None = None) -> None:
+    seen, taken = set(), {}
     for prim in stage.Traverse():
         if not prim.IsA(UsdGeom.Mesh):
             continue
@@ -222,9 +256,17 @@ def _contract_materials(stage: Usd.Stage, report: IngestReport) -> None:
                 continue
             pm = read_material(mat)
             if pm is None:
-                report.notes.append(f"{mat.GetPath()}: no UsdPreviewSurface network, so Unreal gets the master's "
-                                    "defaults (MaterialX/MDL-only materials aren't converted)")
+                report.notes.append(f"{mat.GetPath()}: {unreadable_network(mat)} isn't a network Parity reads "
+                                    "(MaterialX open_pbr/standard_surface/gltf_pbr, UsdPreviewSurface, MDL "
+                                    "OmniPBR), so Unreal gets the master's defaults")
                 continue
+            if pm.orm_sources and out_dir:
+                try:
+                    written = pack_orm(pm, out_dir, taken=taken)
+                    if written and written not in report.textures:
+                        report.textures.append(written)
+                except ImageReadError as exc:
+                    report.notes.append(f"{mat.GetPath()}: occlusion/roughness/metallic not packed into ORM ({exc})")
             add_contract(mat, pm)
             report.materials.append(str(mat.GetPath()))
             report.notes += [f"{mat.GetPath()}: {n}" for n in pm.notes]
@@ -251,9 +293,8 @@ def ingest_stage(src: Usd.Stage, cfg: ProjectConfig | None = None,
     doc). out_dir: where it will be written, for texture paths."""
     cfg = cfg or ProjectConfig()
     report = IngestReport(src.GetRootLayer().identifier)
+    exporter = exporter_of(src.GetRootLayer())
     stage = Usd.Stage.Open(src.Flatten())
-    if out_dir:
-        _relative_assets(stage.GetRootLayer(), out_dir)
     _merge_transforms_and_shapes(stage, report)
     for prim in stage.GetPseudoRoot().GetChildren():
         rb = unwrap(prim)
@@ -261,13 +302,16 @@ def ingest_stage(src: Usd.Stage, cfg: ProjectConfig | None = None,
             report.unwrapped.append(f"{prim.GetPath()}: {rb.from_up}-up {rb.from_mpu:g} m/unit content")
     _dissolve_generated_roots(stage, report)
     _fix_names(stage, cfg.prim_name_regex, report)
+    _lights(stage, exporter, report)
     # files without units/axis metadata mean USD's fallbacks (Y-up, centimetres)
     rebase = rebase_stage(stage, cfg.up_axis, cfg.meters_per_unit)
     if rebase.transforms or rebase.point_attrs:
         report.rebase = rebase
-    _contract_materials(stage, report)
+    _contract_materials(stage, report, out_dir)
     _game_data(stage, report)
     ensure_st(stage)
+    if out_dir:              # flattening made texture paths absolute (packed ones are too)
+        _relative_assets(stage.GetRootLayer(), out_dir)
     if not stage.GetDefaultPrim():
         roots = [p for p in stage.GetPseudoRoot().GetChildren() if p.IsA(UsdGeom.Imageable)]
         if roots:

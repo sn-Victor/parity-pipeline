@@ -3,8 +3,10 @@
 A manifest is the import result expressed as plain data, in Unreal's own units
 and axes (centimetres, Z-up, left-handed, Rotators in degrees):
 
-  actors     every transformable prim: Unreal transform, game data, and for
-             meshes the asset size in cm, triangle count and material slots
+  actors     every transformable prim: Unreal transform, game data, for
+             meshes the asset size in cm, triangle count and material slots,
+             for lights what the light gets (intensity in one form whatever
+             the exporter wrote, colour, size in cm, cone)
   materials  every bound Parity material: resolved contract values and the
              master it will be parented to
   lighting   the shared rig, with the sun direction in Unreal space
@@ -25,13 +27,13 @@ import math
 import os
 from typing import Any
 
-from pxr import Usd, UsdGeom, UsdShade
+from pxr import Usd, UsdGeom, UsdLux, UsdShade
 
 from .cameras import bake_shot, is_aimed, shot_camera, stage_units
 from .config import ProjectConfig
 from .convert import convert_direction, convert_point, rotator_to_axes, usd_matrix_to_ue
 from .gamedata import canonical, read_game_data
-from .lighting import find_sun, read_rig
+from .lighting import find_sun, light_values, read_rig
 from .materials import binding_targets, bound_material, in_shading_network, master_path, read_material
 from .schema import SHOT_LAYER_KEY, TEXTURE_INPUTS
 
@@ -119,6 +121,9 @@ def build_manifest(stage: Usd.Stage, config: ProjectConfig | None = None, includ
         game = canonical(read_game_data(prim, time))
         if game:
             entry["game"] = {k: (_r(v) if isinstance(v, float) else v) for k, v in sorted(game.items())}
+        if prim.HasAPI(UsdLux.LightAPI):
+            entry["light"] = {k: (_rv(v) if isinstance(v, list) else _r(v) if isinstance(v, float) else v)
+                              for k, v in sorted(light_values(prim, time, mpu).items())}
         if prim.IsA(UsdGeom.Mesh):
             bound = [(t, bound_material(t)) for t in binding_targets(prim)]
             entry["mesh"] = _mesh_entry(prim, up, mpu, time, bound)

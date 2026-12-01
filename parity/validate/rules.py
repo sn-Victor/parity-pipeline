@@ -325,11 +325,12 @@ def has_contract(ctx: Context):
     for path, (mat, users) in _bound_materials(ctx).items():
         pm = read_material(mat)
         if pm is None:
-            yield ctx.issue("M002", path, f"No Parity contract or UsdPreviewSurface (used by {len(users)} prim(s)): "
-                            "the material can't be reproduced in Unreal.", severity=E)
+            yield ctx.issue("M002", path, f"No Parity contract or network Parity reads (used by {len(users)} "
+                            "prim(s)): the material can't be reproduced in Unreal.", severity=E)
         elif pm.converted_from_preview:
-            yield ctx.issue("M002", path, "Plain UsdPreviewSurface: it will be converted to the Parity contract, "
-                            "but connected inputs (textures) are lost. Assign a Parity material in the DCC.")
+            yield ctx.issue("M002", path, f"A {pm.source or 'third-party'} network instead of the Parity "
+                            "contract: `parity ingest` converts it, textures included." +
+                            (f" Not carried over: {'; '.join(pm.notes)}." if pm.notes else ""))
 
 
 def _contract_materials(ctx: Context):
