@@ -5,7 +5,7 @@ Most DCC-to-engine pipelines move **geometry** and hope the look survives. Parit
 - **Appearance.** One shading library is compiled into the Maya viewport shader, Blender's viewport (a "Parity" render engine), the Unreal material and a reference renderer, so a material looks the same in Maya and Blender as in-game. Automated GPU tests check this.
 - **Game data.** Collision, Nanite, LOD groups, tags, physics, Blueprints and spawn points are authored in Maya or Blender, carried as typed USD attributes, and become real Unreal data on import.
 - **Two DCCs, one contract.** Maya and Blender share a single publish step, so the same scene authored in either gives Unreal *identical* data. `parity match` proves it on any two files, and files move Maya ↔ Blender in both directions.
-- **Any other DCC.** `parity ingest` brings in USD written by any exporter (any units, up axis or layout), or FBX, glTF, OBJ, Alembic, STL and PLY through Blender, and lands it on the same data a native Parity export gives Unreal. After import, Unreal checks the level against the file.
+- **Any other DCC.** `parity ingest` brings in USD written by any exporter (any units, up axis or layout; MaterialX, UsdPreviewSurface or MDL OmniPBR materials; any exporter's light conventions), or FBX, glTF, OBJ, Alembic, STL and PLY through Blender, and lands it on the same data a native Parity export gives Unreal. Separate roughness/metallic maps are packed into the ORM texture Unreal's masters read. After import, Unreal checks the level against the file.
 - **Cinematics.** The shot camera, lens, focus pulls and frame range bake into a Level Sequence. A layered shot structure (layout / anim / lighting) keeps departments from overwriting each other.
 - **Validation.** 38 rules catch what usually breaks between a DCC and Unreal *before* import. They run with the same code in Maya, Blender, Unreal and CI, and many can fix the problem automatically and non-destructively.
 
@@ -76,7 +76,7 @@ In Maya these are plain attributes (`game_collision`, `game_bp_OpenAngle`), edit
 
 ## Proof that Blender and Maya hand Unreal the same data
 
-"1:1" is defined by a **manifest**: what Unreal will receive, in Unreal's own units and axes. That covers every actor's transform (cm, Rotator, scale), mesh size in cm, triangle count and material slots, game data, resolved material parameters and their master, the lighting rig, and the baked Cine Camera. Two exports give Unreal the same data exactly when their manifests match, whatever DCC, exporter, up axis or units produced them:
+"1:1" is defined by a **manifest**: what Unreal will receive, in Unreal's own units and axes. That covers every actor's transform (cm, Rotator, scale), mesh size in cm, triangle count and material slots, game data, resolved material parameters and their master, every light (intensity in the form Unreal reads it, colour, size in cm, cone, sun angle), the lighting rig, and the baked Cine Camera. Two exports give Unreal the same data exactly when their manifests match, whatever DCC, exporter, up axis or units produced them:
 
 ```
 $ parity match exports/crate_maya.usda exports/crate_blender.usda
@@ -110,19 +110,30 @@ Files the Parity packages didn't write are brought to the contract at the door, 
 
 1. **Structure.** An Xform holding only an untransformed shape (how most exporters write an object) becomes one prim, so Unreal makes one actor and the game data sits on the mesh itself. An exporter's generated root group is dissolved, and prim names Unreal can't use are fixed.
 2. **Units and axes.** A root `rotate(-90) scale(100)` wrapper is baked into the data (also the validator's X003 fix), then the file's units and up axis are baked into the project's.
-3. **Materials.** Plain UsdPreviewSurface networks, which Houdini, 3ds Max, Cinema 4D, Omniverse and the stock Blender/Maya exporters write, become the contract *with their textures*: base colour, packed occlusion/roughness/metallic (ORM, glTF), normal maps and their convention, emissive, UV tiling, and opacity from the base colour alpha.
-4. **Game data.** Maya-style `game_collision` / `game_bp_Health` attributes (what parity_maya writes, and what survives FBX and USD `userProperties:`) become `game:*` data.
+3. **Materials.** Whatever network the material has becomes the contract *with its textures*:
+   - **MaterialX** (Houdini/Karma, Maya LookdevX, Blender's MaterialX export): `open_pbr_surface`, `standard_surface`, `gltf_pbr` and `UsdPreviewSurface` nodes, through node graphs, channel extracts, type conversions, constant multipliers, `invert` (gloss maps), `place2d`/`tiledimage` tiling and normal maps.
+   - **UsdPreviewSurface** (3ds Max, Cinema 4D, the stock Blender/Maya exporters).
+   - **MDL OmniPBR** (Omniverse), including its texture influences and ORM mode.
+
+   Occlusion, roughness and metallic in separate maps, in other channels, inverted (smoothness) or flagged sRGB are **packed into one ORM texture** next to the output (`textures/T_Crate_ORM.png`, named after the maps), so Unreal gets the maps instead of a slider value. A glTF metal/roughness texture is used as it is when its red channel is white, and repacked when not (the contract reads red as occlusion).
+4. **Lights.** Every light is read the way Unreal's USD importer reads UsdLux: a distant light's intensity is illuminance (the directional light's lux, the rig's sun intensity), an area light's is radiance. `normalize` is folded into the intensity with the area in square metres, so it no longer depends on whether the reader applies it or on the file's units. Blender's exporter conventions are undone (it writes a sun's Strength / 4 at half its angle; checked for 4.5 and 5.3). With no sun flagged, the brightest distant light becomes the rig's sun.
+5. **Game data.** Maya-style `game_collision` / `game_bp_Health` attributes (what parity_maya writes, and what survives FBX and USD `userProperties:`) become `game:*` data.
+
+Through Blender (FBX, glTF, OBJ...), maps feeding data inputs are read as data even when the importer guesses sRGB (Blender's OBJ importer does), and a sun gets the project's disk size, since none of these formats store one. A glTF camera keeps only its field of view and aspect ratio, so its lens is rebuilt on the project's sensor width (`sensor_width_mm` in `parity.toml`, 36 mm by default): a camera made on that sensor comes back with its own focal length, and every camera with its own field of view.
 
 Checked here:
 
 | Source | Result for Unreal |
 |---|---|
 | The same scene written as Blender (Z-up m), Houdini (Y-up m), 3ds Max (Z-up inches), Maya (Y-up cm) and Z-up cm USD | identical to the scene authored natively in the project convention |
-| Blender's own USD exporter (wrapper root, Xform + shape pairs, `_materials` scope), run in Blender | identical, apart from the Parity lighting rig, which a stock export can't carry |
+| Blender's own USD exporter (wrapper root, Xform + shape pairs, `_materials` scope), run in Blender | identical, the lighting rig's sun included (the sky and exposure are Parity data a stock export can't carry) |
+| Blender's own USD exporter with point, spot, area lights and a second sun | every light identical to the Parity export (intensity, colour, size, cone, angle) |
+| Blender's USD exporter with MaterialX instead of UsdPreviewSurface | identical; roughness/metallic packed into the same ORM texture |
+| Separate roughness/metallic maps through FBX, OBJ and glTF, run in Blender | identical to the Parity export, the same ORM pixels (OBJ: materials, since it has no transforms) |
 | FBX with Maya-style game attributes, through `parity ingest`, run in Blender | identical (`parity match` passes) |
-| glTF / GLB, run in Blender | identical; the camera matches by field of view (glTF stores no physical lens) |
+| glTF / GLB, run in Blender | identical, the camera's lens included |
 
-What can't come across is reported as a note rather than dropped silently: roughness or metallic in separate textures (the contract packs them into ORM), MaterialX- or MDL-only materials, another exporter's light-intensity convention, and the physical lens of a glTF camera.
+What still can't come across is reported as a note rather than dropped silently: shading the contract has no slot for (clear coat, sheen, transmission, subsurface, anisotropy, displacement, a tinted specular colour), MaterialX nodes other than the ones above (procedural noise, for instance), MDL materials other than OmniPBR, UV offsets and rotations, different tiling per texture, and lights from Blender versions before 4.5, whose exporter conventions aren't checked.
 
 **In Unreal**, `import_shot` ends by reading the level back (actor transforms, tags, static mesh size and material slots, collision, physics) and comparing it with the file's manifest at `parity match` tolerances. Every difference is logged, and `parity_unreal.verify_level(path)` runs the check on demand. After updating, rebuild the masters once (`parity_unreal.build_masters(force=True)`): they now wire opacity, which masked and translucent materials need.
 
@@ -208,10 +219,10 @@ export.export_usd("//shots/sh010/anim.usda", selection=False, shot="sh010", sequ
 ## What is tested here, and what isn't
 | Part | Status |
 |---|---|
-| Core library, validator, rebase, publish, ingest, manifest/match, diff, camera/axis conversion, lighting, materials, config, CLI | 156 automated tests, run in CI |
+| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, CLI | 203 automated tests, run in CI |
 | Shader library: GLSL, GLSL ES, HLSL and Blender GLSL compile; GPU output == reference | automated, in CI |
-| Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, FBX / glTF / stock-USD ingest, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof tables). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
-| Maya and Unreal packages | **run inside Maya 2027 and Unreal Engine 5.8.** Those runs are manual: CI can't install either application, so there the packages are import-checked against stubbed `maya`/`unreal` modules, and the pure logic in them (name mapping, prim paths, face runs, the level check's comparison) is unit-tested. That includes the Unreal level check and the masters' opacity wiring. The Maya exporter uses the same `parity.publish` code the Blender tests exercise. Older versions may need small API fixes; `compat.py` and the mayaUSD flag fallback exist for exactly this. |
+| Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, FBX / glTF / OBJ / stock-USD / MaterialX ingest, ORM packing from separate maps, stock-export lights, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof tables). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
+| Maya and Unreal packages | **run inside Maya 2027 and Unreal Engine 5.8.** Those runs are manual: CI can't install either application, so there the packages are import-checked against stubbed `maya`/`unreal` modules, and the pure logic in them (name mapping, prim paths, face runs, the level check's comparison) is unit-tested. That includes the Unreal level check and the masters' opacity wiring. The Maya exporter uses the same `parity.publish` code the Blender tests exercise. Older versions may need small API fixes; `compat.py` and the mayaUSD flag fallback exist for exactly this. The 0.3.0 changes on that side came after those runs and are small: the Unreal rig's directional light takes the sun's angle, and the shared publish step folds `normalize` into light intensities (the Maya exporter goes through it). |
 
 Each Unreal-side transform comes from `parity.convert`. It reproduces the axis convention of Unreal's own USD importer and is tested against hundreds of random rotations. A spawned Blueprint or camera therefore lines up with geometry the engine imported itself.
 
@@ -219,7 +230,7 @@ Each Unreal-side transform comes from `parity.convert`. It reproduces the axis c
 ```
 parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   schema.py        the contract: material inputs, game attributes, shot and rig attributes
-  materials.py     author/read Parity materials (+ UsdPreviewSurface fallback)
+  materials.py     author/read Parity materials; read MaterialX, UsdPreviewSurface, OmniPBR; pack ORM
   gamedata.py      game:* read/write/checks
   convert.py       USD → Unreal axes, units, rotators (no NumPy: runs in Maya/Unreal)
   rebase.py        bake an up-axis / unit change into a stage (points, xforms, cameras, lights, skels)
@@ -227,11 +238,12 @@ parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   ingest.py        any DCC's USD (or FBX/glTF/... via Blender) → the contract: `parity ingest`
   manifest.py      what Unreal will receive; diffing two manifests is `parity match`
   cameras.py       shot info, camera bake, Euler unwrapping
-  lighting.py      shared lighting rig as UsdLux
+  lighting.py      shared lighting rig as UsdLux; light values as Unreal reads them
   validate/        rule engine + 38 rules, text/JSON/HTML reports, autofix
   diff.py          semantic stage diff
   shading/         NumPy BRDF port, reference renderer, ΔE2000/SSIM compare, WebGL harness
-  png.py           dependency-free PNG writer (Blender's and Unreal's Python have no Pillow)
+  images.py        texture pixels: read (Pillow, or Blender's loader), pack channels, write PNG
+  png.py           dependency-free PNG writer, 8/16-bit (Blender's and Unreal's Python have no Pillow)
   sample.py        production-shaped sample data
 shaders/           shared shading library + generator for every target
 maya/parity_maya/  shader, rig, gamedata, export, importer, lookdev, ui
