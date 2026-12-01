@@ -9,6 +9,7 @@ Modules
   gamedata tag objects with game:* data (stored as Maya attributes, exported as USD attributes)
   export   mayaUSD export + Parity post-process + validation, in one step
   lookdev  capture the material ball for parity comparison against the reference renderer
+  importer Parity USD (e.g. from Blender) -> Maya: contract, game data, rig, shot
   ui       the Parity menu and Game Data panel
 
 Requires Maya 2023+ with the mayaUsdPlugin and glslShader plugins. The parity core

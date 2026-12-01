@@ -10,10 +10,10 @@ from __future__ import annotations
 from maya import cmds
 from pxr import Sdf
 
-from parity.schema import GAME_ATTRS, TOKEN_CHOICES  # noqa: F401
-from parity.schema import COLLISION_TYPES, LOD_GROUPS, SPAWN_TYPES
+from parity.gamedata import full_name, split_tags
+from parity.schema import GAME_ATTRS, GAME_TOKEN_CHOICES, TOKEN_CHOICES  # noqa: F401
 
-ENUMS = {"game:collision": COLLISION_TYPES, "game:lodGroup": LOD_GROUPS, "game:spawnPoint": SPAWN_TYPES}
+ENUMS = GAME_TOKEN_CHOICES
 
 
 def maya_name(usd_name: str) -> str:
@@ -46,7 +46,7 @@ def set_game_data(nodes, **values) -> None:
     by_name = {s.name: s for s in GAME_ATTRS}
     for node in nodes:
         for key, value in values.items():
-            name = "game:" + key.replace("bp_", "bp:", 1) if not key.startswith("game") else key
+            name = full_name(key)
             spec = by_name.get(name)
             if spec is None:
                 if not name.startswith("game:bp:"):
@@ -87,7 +87,7 @@ def read_game_data(node: str) -> dict:
         if name in ENUMS:
             value = ENUMS[name][int(value)]
         elif name == "game:tags":
-            value = [t.strip() for t in (value or "").split(",") if t.strip()]
+            value = split_tags(value)
         elif name in by_name and by_name[name].type == Sdf.ValueTypeNames.String:
             value = value or ""
         out[name] = value

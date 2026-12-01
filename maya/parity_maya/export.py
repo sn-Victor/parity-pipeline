@@ -7,9 +7,10 @@
 Steps
   1. mayaUSDExport with game-friendly options (no subdiv scheme, UVs as 'st',
      skeletons and skin, namespaces stripped, cm, Y-up)
-  2. post-process the written layer with pxr:
+  2. describe the scene (build_spec) and hand it to parity.publish, the same
+     post-process the Blender exporter uses:
        Parity materials -> contract + preview networks, bound per mesh
-       game_* Maya attributes -> typed game:* USD attributes
+       game_* Maya attributes -> typed, canonical game:* USD attributes
        shot metadata, shot camera flag, frame rate and range
        the lighting rig
   3. run the validator and write an HTML report next to the file
@@ -19,13 +20,10 @@ from __future__ import annotations
 import os
 
 from maya import cmds
-from pxr import Sdf, Usd, UsdGeom
+from pxr import Sdf, Usd
 
-from parity import gamedata as usd_gamedata
 from parity.config import ProjectConfig, find_config
-from parity.lighting import author_rig
-from parity.materials import author_material, bind
-from parity.schema import SCHEMA_VERSION, SHOT_CAMERA_ATTR, SHOT_LAYER_KEY
+from parity.publish import PublishSpec, post_process
 from parity.validate import validate
 
 from . import gamedata, rig, shader
@@ -128,58 +126,57 @@ def export_usd(path: str, selection: bool = True, shot: str | None = None, seque
     return report
 
 
-def _post_process(stage, roots, cfg, shot, sequence, camera, frame_range, path):
-    UsdGeom.SetStageUpAxis(stage, cfg.up_axis.upper())
-    UsdGeom.SetStageMetersPerUnit(stage, cfg.meters_per_unit)
-    stage.SetTimeCodesPerSecond(cfg.fps)
-    stage.SetFramesPerSecond(cfg.fps)
-    if frame_range:
-        stage.SetStartTimeCode(frame_range[0])
-        stage.SetEndTimeCode(frame_range[1])
-    default = stage.GetDefaultPrim() or stage.GetPrimAtPath(prim_path(roots[0]))
-    if default:
-        stage.SetDefaultPrim(default)
+def maya_source() -> str:
+    try:
+        usd = cmds.pluginInfo("mayaUsdPlugin", query=True, version=True)
+    except Exception:  # noqa: BLE001
+        usd = "?"
+    return f"maya {cmds.about(version=True)} / mayaUSD {usd}"
+
+
+def build_spec(stage, roots, shot, sequence, camera, frame_range, path) -> PublishSpec:
+    """Describe the Maya scene for parity.publish: materials, bindings, game
+    data, shot camera and rig, keyed by the prim paths mayaUSD wrote."""
+    spec = PublishSpec(source=maya_source(), shot=shot, sequence=sequence, frame_range=frame_range)
     texture_root = os.path.dirname(os.path.abspath(path))
 
-    # --- materials: one USD material per Parity shader, under <default>/Materials
-    authored = {}
     meshes = cmds.listRelatives(roots, allDescendents=True, fullPath=True, type="mesh") or []
     for shape in meshes:
         if cmds.getAttr(f"{shape}.intermediateObject"):
             continue
         xform = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
-        prim = stage.GetPrimAtPath(prim_path(xform))
         node = shader.material_for_mesh(shape)
-        if not prim or not node:
+        if not node or not stage.GetPrimAtPath(prim_path(xform)):
             continue
-        if node not in authored:
-            pm = shader.read_material(node, texture_root)
-            authored[node] = author_material(stage, default.GetPath().AppendPath(f"Materials/{pm.name}"), pm)
-        bind(prim, authored[node])
+        if node not in spec.materials:
+            spec.materials[node] = shader.read_material(node, texture_root)
+        spec.bindings.append((str(prim_path(xform)), node))
 
-    # --- game data
     transforms = (cmds.listRelatives(roots, allDescendents=True, fullPath=True, type="transform") or []) + roots
     for node in transforms:
         data = gamedata.read_game_data(node)
-        prim = stage.GetPrimAtPath(prim_path(node))
-        if data and prim:
-            usd_gamedata.write_game_data(prim, data)
+        if data:
+            spec.game_data[str(prim_path(node))] = data
 
-    # --- shot metadata and camera
-    if shot or camera:
-        data = {"shot": shot or os.path.splitext(os.path.basename(path))[0], "schemaVersion": SCHEMA_VERSION}
-        if sequence:
-            data["sequence"] = sequence
-        if camera:
-            cam_xform = cmds.ls(camera, long=True)[0]
-            if cmds.nodeType(cam_xform) == "camera":
-                cam_xform = cmds.listRelatives(cam_xform, parent=True, fullPath=True)[0]
-            cam_prim = stage.GetPrimAtPath(prim_path(cam_xform))
-            if cam_prim:
-                cam_prim.CreateAttribute(SHOT_CAMERA_ATTR, Sdf.ValueTypeNames.Bool, custom=True).Set(True)
-                data["camera"] = str(cam_prim.GetPath())
-        stage.GetRootLayer().customLayerData = {SHOT_LAYER_KEY: data}
+    if camera:
+        cam_xform = cmds.ls(camera, long=True)[0]
+        if cmds.nodeType(cam_xform) == "camera":
+            cam_xform = cmds.listRelatives(cam_xform, parent=True, fullPath=True)[0]
+        spec.camera = str(prim_path(cam_xform))
 
-    # --- lighting rig (only if the scene has one; lighting usually lives in its own layer)
+    # lighting usually lives in its own layer, so only export a rig the scene has
     if rig.find_sun():
-        author_rig(stage, rig.read_rig(), root=str(default.GetPath().AppendPath("Lighting")))
+        spec.rig = rig.read_rig()                   # Maya's world: publish turns it into the project's
+        spec.rig_up_axis = cmds.upAxis(query=True, axis=True).upper()
+    return spec
+
+
+def _post_process(stage, roots, cfg, shot, sequence, camera, frame_range, path):
+    default = stage.GetDefaultPrim() or stage.GetPrimAtPath(prim_path(roots[0]))
+    if default:
+        stage.SetDefaultPrim(default)
+    spec = build_spec(stage, roots, shot, sequence, camera, frame_range, path)
+    result = post_process(stage, spec, cfg, path)
+    for w in result.warnings:
+        cmds.warning(f"Parity: {w}")
+    return result

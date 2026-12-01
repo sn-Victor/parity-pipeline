@@ -1,0 +1,135 @@
+"""Import a Parity USD (from Blender, another Maya scene, or the sample data)
+into Maya with the contract, game data, rig and shot intact.
+
+    from parity_maya import importer
+    importer.import_usd("/proj/assets/crate_from_blender.usda")
+
+The counterpart of parity_blender.importer, so files move Maya <-> Blender in
+both directions:
+  1. a flattened copy of the stage baked into the Maya scene's convention (up
+     axis, centimetres) with parity.rebase, so nothing arrives on a scaled root
+  2. mayaUSDImport
+  3. a Parity GLSLShader material per contract material, assigned per mesh or
+     per face (GeomSubsets); game_* attributes from game:*; the rig; the camera
+"""
+from __future__ import annotations
+
+import os
+
+from maya import cmds
+from pxr import Usd, UsdGeom
+
+from parity.cameras import shot_camera
+from parity.gamedata import read_game_data
+from parity.lighting import find_sun, read_rig
+from parity.materials import binding_targets, bound_material, read_material
+from parity.rebase import rebased_file
+
+from . import gamedata, rig, shader
+
+
+def dag_path(prim_path: str) -> str:
+    """Prim path -> the long DAG path mayaUSD gives it (no namespaces)."""
+    return "|" + "|".join(p for p in str(prim_path).split("/") if p)
+
+
+def _node(prim_path: str) -> str | None:
+    found = cmds.ls(dag_path(prim_path), long=True) or []
+    return found[0] if found else None
+
+
+def face_ranges(indices) -> list[str]:
+    """[0, 1, 2, 5, 7, 8] -> ['f[0:2]', 'f[5]', 'f[7:8]'] (one Maya component per run)."""
+    out = []
+    run = []
+    for i in sorted(set(int(i) for i in indices)):
+        if run and i != run[-1] + 1:
+            out.append(f"f[{run[0]}:{run[-1]}]" if len(run) > 1 else f"f[{run[0]}]")
+            run = []
+        run.append(i)
+    if run:
+        out.append(f"f[{run[0]}:{run[-1]}]" if len(run) > 1 else f"f[{run[0]}]")
+    return out
+
+
+def _assign(pm_node: str, prim: Usd.Prim) -> None:
+    """Assign to the whole mesh, or to the faces of a GeomSubset."""
+    sg = (cmds.listConnections(f"{pm_node}.outColor", type="shadingEngine") or [None])[0]
+    if sg is None:
+        return
+    if prim.IsA(UsdGeom.Subset):
+        mesh = _node(str(prim.GetParent().GetPath()))
+        faces = UsdGeom.Subset(prim).GetIndicesAttr().Get() or []
+        if mesh and faces:
+            cmds.sets([f"{mesh}.{r}" for r in face_ranges(faces)], edit=True, forceElement=sg)
+    else:
+        node = _node(str(prim.GetPath()))
+        if node:
+            cmds.sets(node, edit=True, forceElement=sg)
+
+
+def import_usd(path: str) -> dict:
+    cmds.loadPlugin("mayaUsdPlugin", quiet=True)
+    path = os.path.abspath(path)
+    src = Usd.Stage.Open(path)
+    if src is None:
+        raise RuntimeError(f"cannot open {path}")
+    up = cmds.upAxis(query=True, axis=True).upper()
+    with rebased_file(src, path, up, 0.01) as (maya_stage, tmp):
+        cmds.mayaUSDImport(file=tmp, primPath="/", readAnimData=True, shadingMode=[["none", "default"]])
+    result = {"materials": 0, "tagged": 0, "rig": False, "unmatched": []}
+
+    # materials: one Parity shader per contract, assigned where the USD binds it
+    created = {}                    # material path -> shader node (None: not a contract material)
+    for prim in src.Traverse():
+        if not prim.IsA(UsdGeom.Mesh):
+            continue
+        for t in binding_targets(prim):
+            mat = bound_material(t)
+            if not mat:
+                continue
+            key = str(mat.GetPath())
+            if key not in created:
+                pm = read_material(mat)
+                if pm is not None:
+                    values = dict(pm.values)
+                    values.update({slot: f for slot, f in pm.resolved_textures.items() if f})
+                    created[key] = shader.create_material(pm.name, **values)
+                else:
+                    created[key] = None
+            if created[key] is not None:
+                _assign(created[key], t)
+    result["materials"] = sum(1 for n in created.values() if n is not None)
+
+    for prim in src.Traverse():
+        data = read_game_data(prim)
+        if not data:
+            continue
+        node = _node(str(prim.GetPath()))
+        if node is None:
+            result["unmatched"].append(str(prim.GetPath()))
+            continue
+        gamedata.set_game_data([node], **data)
+        result["tagged"] += 1
+
+    if find_sun(src, flagged_only=True) is not None:
+        r = read_rig(maya_stage)                      # already in Maya's up axis
+        shape = rig.find_sun() or rig.create_rig()
+        xform = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
+        cmds.setAttr(f"{shape}.color", *r.sun_color, type="double3")
+        cmds.setAttr(f"{shape}.intensity", r.sun_intensity)
+        cmds.setAttr(f"{shape}.paritySkyColor", *r.sky_color, type="float3")
+        cmds.setAttr(f"{shape}.parityGroundColor", *r.ground_color, type="float3")
+        cmds.setAttr(f"{shape}.parityExposure", r.exposure)
+        aim = cmds.angleBetween(euler=True, vector1=(0, 0, 1), vector2=r.sun_direction)
+        cmds.xform(xform, rotation=aim, worldSpace=True)
+        rig.sync()
+        result["rig"] = True
+
+    cam = shot_camera(src, allow_single=False)
+    if cam is not None and _node(str(cam.GetPath())):
+        result["camera"] = _node(str(cam.GetPath()))
+    if src.HasAuthoredTimeCodeRange():
+        cmds.playbackOptions(minTime=src.GetStartTimeCode(), maxTime=src.GetEndTimeCode())
+    print(f"[Parity] imported {path}: {result}")
+    return result

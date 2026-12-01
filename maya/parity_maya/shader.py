@@ -12,12 +12,11 @@ import os
 from maya import cmds
 
 from parity.materials import ParityMaterial
-from parity.schema import MATERIAL_INPUTS
+from parity.schema import MATERIAL_INPUTS, TEXTURE_INPUTS
 
 from . import SHADER_PATH
 
 PARITY_TAG = "parityMaterial"            # bool attr marking our GLSLShader nodes
-TEXTURE_INPUTS = ("baseColorTexture", "ormTexture", "normalTexture", "emissiveTexture")
 USE_FLAGS = {"baseColorTexture": "useBaseColorTexture", "ormTexture": "useOrmTexture",
              "normalTexture": "useNormalTexture", "emissiveTexture": "useEmissiveTexture"}
 TOKEN_ATTRS = {"shadingModel": ("lit", "stylized")}

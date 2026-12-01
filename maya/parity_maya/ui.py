@@ -23,6 +23,7 @@ def install_menu():
     cmds.menuItem(label="Game Data...", command=lambda *_: game_data_panel())
     cmds.menuItem(divider=True)
     cmds.menuItem(label="Export Selection to USD...", command=lambda *_: _export_dialog())
+    cmds.menuItem(label="Import Parity USD (e.g. from Blender)...", command=lambda *_: _import_dialog())
     cmds.menuItem(label="Look-dev Check Selected Material", command=lambda *_: _lookdev_selected())
 
 
@@ -50,6 +51,13 @@ def _lookdev_selected():
         return
     for n in dict.fromkeys(nodes):
         lookdev.check_material(n)
+
+
+def _import_dialog():
+    from . import importer
+    files = cmds.fileDialog2(fileFilter="USD (*.usda *.usd *.usdc)", dialogStyle=2, fileMode=1)
+    if files:
+        importer.import_usd(files[0])
 
 
 def _export_dialog():
