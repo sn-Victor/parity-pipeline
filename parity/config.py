@@ -44,8 +44,9 @@ class ProjectConfig:
         return cls(**flat)
 
 
-def find_config(start: Path | None = None) -> Path | None:
-    here = (start or Path.cwd()).resolve()
+def find_config(start: str | Path | None = None) -> Path | None:
+    # Maya, Blender and Unreal callers pass os.path strings
+    here = Path(start or Path.cwd()).resolve()
     for d in (here, *here.parents):
         candidate = d / "parity.toml"
         if candidate.is_file():

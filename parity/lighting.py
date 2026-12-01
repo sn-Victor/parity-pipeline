@@ -21,11 +21,17 @@ def _toward_light(prim: Usd.Prim, time) -> tuple[float, float, float]:
     return (v[0], v[1], v[2])
 
 
-def read_rig(stage: Usd.Stage, time=Usd.TimeCode.Default()) -> LightingRig:
-    rig = LightingRig()
+def find_sun(stage: Usd.Stage, flagged_only: bool = False) -> Usd.Prim | None:
+    """The rig's sun: the DistantLight flagged parity:sun, else (unless
+    flagged_only) the first DistantLight."""
     suns = [p for p in stage.Traverse() if p.IsA(UsdLux.DistantLight)]
     flagged = [p for p in suns if p.GetAttribute(SUN_ATTR).Get()]
-    sun = (flagged or suns or [None])[0]
+    return (flagged or ([] if flagged_only else suns) or [None])[0]
+
+
+def read_rig(stage: Usd.Stage, time=Usd.TimeCode.Default()) -> LightingRig:
+    rig = LightingRig()
+    sun = find_sun(stage)
     if sun is not None:
         light = UsdLux.DistantLight(sun)
         rig.sun_direction = _toward_light(sun, time)

@@ -1,3 +1,4 @@
+import pytest
 from pxr import Sdf, Usd, UsdGeom
 
 from parity.cli import main
@@ -82,14 +83,35 @@ def test_cli_exit_codes_and_reports(sample_dir, tmp_path):
     assert main(["validate", str(sample_dir / BROKEN)]) == 1
 
 
-def test_wrong_units_are_an_error_without_autofix(tmp_path):
+def test_wrong_units_are_an_error_and_the_fix_rescales_the_data(tmp_path):
     stage = Usd.Stage.CreateNew(str(tmp_path / "m.usda"))
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     UsdGeom.SetStageUpAxis(stage, "Y")
     stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/World").GetPrim())
+    mesh = UsdGeom.Mesh.Define(stage, "/World/Tri")
+    mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 2, 0)])
+    UsdGeom.XformCommonAPI(mesh).SetTranslate((3, 0, 0))
     issues = [i for i in validate(stage).issues if i.rule == "S003"]
-    assert issues and issues[0].severity == Severity.ERROR and issues[0].fix is None
+    assert issues and issues[0].severity == Severity.ERROR and issues[0].fix is not None
     assert "100x too big" in issues[0].message
+    issues[0].fix()
+    # metadata AND data change: the triangle is still 1 m x 2 m, 3 m from the origin
+    assert UsdGeom.GetStageMetersPerUnit(stage) == pytest.approx(0.01)
+    assert [tuple(p) for p in mesh.GetPointsAttr().Get()] == [(0, 0, 0), (100, 0, 0), (0, 200, 0)]
+    world = UsdGeom.Xformable(mesh).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    assert tuple(world.ExtractTranslation()) == pytest.approx((300, 0, 0))
+    assert not [i for i in validate(stage).issues if i.rule == "S003"]
+
+
+def test_root_unit_scale_is_flagged(tmp_path):
+    """Exporters that 'convert' units with a scale on the root (Blender's own
+    USD exporter, many others) are caught before Unreal imports tiny meshes."""
+    stage = Usd.Stage.CreateInMemory()
+    root = UsdGeom.Xform.Define(stage, "/Props")
+    UsdGeom.XformCommonAPI(root).SetScale((100, 100, 100))
+    UsdGeom.Mesh.Define(stage, "/Props/Crate").CreatePointsAttr([(0, 0, 0)])
+    issues = [i for i in validate(stage).issues if i.rule == "X003"]
+    assert issues and "100x too small" in issues[0].message
 
 
 def test_subdiv_without_normals_warns_about_hard_edges(tmp_path):

@@ -11,7 +11,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ..convert import basis
 from ..materials import ParityMaterial
 from ..schema import LightingRig
 from . import brdf
@@ -81,10 +80,15 @@ def to_uint8(img: np.ndarray) -> np.ndarray:
 
 
 def save_png(img: np.ndarray, path: str | Path) -> Path:
-    from PIL import Image
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = img if img.dtype == np.uint8 else to_uint8(img)
+    try:
+        from PIL import Image
+    except ImportError:          # Blender's Python has NumPy but not Pillow
+        from ..png import write_png_rgb8
+        write_png_rgb8(path, data.shape[1], data.shape[0], (np.ascontiguousarray(row).tobytes() for row in data))
+        return path
     Image.fromarray(data, "RGB").save(path)
     return path
 

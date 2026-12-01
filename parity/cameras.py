@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from pxr import Usd, UsdGeom
+from pxr import Usd, UsdGeom, UsdLux
 
 from .convert import lens_mm, to_cm, usd_matrix_to_ue
 from .schema import SHOT_CAMERA_ATTR, SHOT_LAYER_KEY
@@ -33,9 +33,20 @@ def find_cameras(stage: Usd.Stage) -> list[UsdGeom.Camera]:
     return [UsdGeom.Camera(p) for p in stage.Traverse() if p.IsA(UsdGeom.Camera)]
 
 
-def shot_camera(stage: Usd.Stage) -> UsdGeom.Camera | None:
+def is_aimed(prim: Usd.Prim) -> bool:
+    """Cameras and lights (except dome lights): their local -Z is a physical
+    direction in every convention, so axis changes must not re-interpret it."""
+    if prim.IsA(UsdGeom.Camera):
+        return True
+    if prim.IsA(UsdLux.DomeLight):
+        return False
+    return prim.HasAPI(UsdLux.LightAPI) or prim.IsA(UsdLux.BoundableLightBase) or \
+        prim.IsA(UsdLux.NonboundableLightBase)
+
+
+def shot_camera(stage: Usd.Stage, allow_single: bool = True) -> UsdGeom.Camera | None:
     """The camera the cut uses: customLayerData camera, else the one flagged
-    parity:shotCamera, else the only camera in the stage."""
+    parity:shotCamera, else (allow_single) the only camera in the stage."""
     data = stage.GetRootLayer().customLayerData.get(SHOT_LAYER_KEY, {})
     if data.get("camera"):
         prim = stage.GetPrimAtPath(data["camera"])
@@ -45,7 +56,7 @@ def shot_camera(stage: Usd.Stage) -> UsdGeom.Camera | None:
     flagged = [c for c in cams if c.GetPrim().GetAttribute(SHOT_CAMERA_ATTR).Get()]
     if flagged:
         return flagged[0]
-    return cams[0] if len(cams) == 1 else None
+    return cams[0] if allow_single and len(cams) == 1 else None
 
 
 def shot_info(stage: Usd.Stage) -> ShotInfo:

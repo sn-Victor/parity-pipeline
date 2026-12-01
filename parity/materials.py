@@ -19,7 +19,7 @@ from typing import Any
 from pxr import Gf, Sdf, Usd, UsdShade
 
 from .schema import (MATERIAL_INPUTS, MATERIAL_INPUTS_BY_NAME, PARITY_RENDER_CONTEXT,
-                     PARITY_SHADER_ID)
+                     PARITY_SHADER_ID, TEXTURE_INPUTS)
 
 CONTRACT_SHADER_NAME = "ParityContract"
 PREVIEW_SHADER_NAME = "PreviewSurface"
@@ -126,7 +126,7 @@ def _author_preview_network(stage, mat_path, material, mat: ParityMaterial):
         if mat.get("opacityMode") == "masked":
             ps.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(float(mat.get("opacityMaskClip")))
 
-    textures = [k for k in ("baseColorTexture", "ormTexture", "normalTexture", "emissiveTexture") if mat.get(k)]
+    textures = [k for k in TEXTURE_INPUTS if mat.get(k)]
     st_out = None
     if textures:
         reader = UsdShade.Shader.Define(stage, mat_path.AppendChild("stReader"))
@@ -238,5 +238,27 @@ def bound_material(prim: Usd.Prim) -> UsdShade.Material | None:
     return mat if mat else None
 
 
+def binding_targets(mesh: Usd.Prim) -> list[Usd.Prim]:
+    """Everything a material can be bound to on a mesh: the mesh and its
+    material GeomSubsets (per-face slots)."""
+    return [mesh] + [s.GetPrim() for s in UsdShade.MaterialBindingAPI(mesh).GetMaterialBindSubsets()]
+
+
 def bind(prim: Usd.Prim, material: UsdShade.Material) -> None:
     UsdShade.MaterialBindingAPI.Apply(prim).Bind(material)
+
+
+def in_shading_network(prim: Usd.Prim) -> bool:
+    """True for materials, node graphs and shaders, and anything inside them."""
+    p = prim
+    while p and not p.IsPseudoRoot():
+        if p.IsA(UsdShade.NodeGraph) or p.IsA(UsdShade.Shader):      # a Material is a NodeGraph
+            return True
+        p = p.GetParent()
+    return False
+
+
+def master_path(mat: ParityMaterial, cfg) -> str:
+    """The Unreal parent material an instance of mat gets (cfg: ProjectConfig)."""
+    return mat.get("unrealMaster") or (cfg.master_stylized if mat.get("shadingModel") == "stylized"
+                                       else cfg.master_lit)

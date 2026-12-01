@@ -67,6 +67,8 @@ MATERIAL_INPUTS: tuple[MaterialInput, ...] = (
                   doc="optional override of the Unreal parent material for this instance"),
 )
 MATERIAL_INPUTS_BY_NAME = {i.name: i for i in MATERIAL_INPUTS}
+# the texture slots, in contract order (the order DCC shaders bind their samplers)
+TEXTURE_INPUTS = tuple(i.name for i in MATERIAL_INPUTS if i.type == Sdf.ValueTypeNames.Asset)
 TOKEN_CHOICES = {
     "shadingModel": SHADING_MODELS,
     "opacityMode": OPACITY_MODES,
@@ -138,6 +140,9 @@ GAME_ATTRS: tuple[GameAttr, ...] = (
              "Marks an empty transform as a spawn location", "xform"),
 )
 GAME_ATTRS_BY_NAME = {a.name: a for a in GAME_ATTRS}
+# token attributes and their allowed values (menus in the DCC panels)
+GAME_TOKEN_CHOICES = {"game:collision": COLLISION_TYPES, "game:lodGroup": LOD_GROUPS,
+                      "game:spawnPoint": SPAWN_TYPES}
 
 # ----------------------------------------------------------------------------
 # Shots and lighting rig

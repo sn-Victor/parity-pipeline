@@ -30,6 +30,22 @@ def blueprint_overrides(data: dict[str, Any]) -> dict[str, Any]:
     return {k[len(prefix):]: v for k, v in data.items() if k.startswith(prefix)}
 
 
+def full_name(key: str) -> str:
+    """The USD attribute name for a key the DCC panels accept: short
+    ("collision"), full ("game:collision"), or a Blueprint override
+    ("bp_OpenAngle" / "game:bp:OpenAngle")."""
+    if key.startswith(GAME_NS + ":"):
+        return key
+    if key.startswith("bp_"):
+        return f"{GAME_BP_NS}:{key[3:]}"
+    return f"{GAME_NS}:{key}"
+
+
+def split_tags(text: str | None) -> list[str]:
+    """'Interactable, Door.Locked' -> ['Interactable', 'Door.Locked'] (how the panels edit game:tags)."""
+    return [t.strip() for t in (text or "").split(",") if t.strip()]
+
+
 def write_game_data(prim: Usd.Prim, values: dict[str, Any]) -> None:
     """Author game data. Known keys use their schema type; game:bp:* keys infer
     the type from the Python value."""
@@ -65,6 +81,34 @@ def suggest(name: str) -> str:
     return f" (did you mean {match[0]!r}?)" if match else ""
 
 
+def canonical(values: dict[str, Any]) -> dict[str, Any]:
+    """The DCC-neutral form of an object's game data: full attribute names,
+    plain Python values, and schema attributes left at their default dropped.
+
+    "Unset" and "default" mean the same thing on the Unreal side (collision
+    none, mass 0 = auto, no tags...), so dropping defaults makes two DCCs that
+    expose the same panel differently (Maya writes every field it shows,
+    Blender only what changed) produce identical USD. Blueprint overrides are
+    always kept: their defaults live in the Blueprint, not here."""
+    out = {}
+    for key, value in values.items():
+        name = full_name(key)
+        value = _plain(value)
+        spec = GAME_ATTRS_BY_NAME.get(name)
+        if spec is not None:
+            default = spec.default
+            if isinstance(default, bool):
+                value = bool(value)
+            elif isinstance(default, float):
+                value = float(value)
+            elif isinstance(default, list):
+                value = split_tags(value) if isinstance(value, str) else [str(v) for v in value]
+            if value == default:
+                continue
+        out[name] = value
+    return out
+
+
 def check_value(name: str, value: Any) -> str | None:
     """Return an error message if value is invalid for a known game attribute."""
     spec = GAME_ATTRS_BY_NAME.get(name)
@@ -76,4 +120,4 @@ def check_value(name: str, value: Any) -> str | None:
 
 
 __all__ = ["GAME_ATTRS", "read_game_data", "write_game_data", "blueprint_overrides",
-           "check_value", "suggest", "game_attributes"]
+           "check_value", "suggest", "game_attributes", "canonical", "full_name", "split_tags"]

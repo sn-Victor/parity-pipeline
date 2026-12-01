@@ -7,6 +7,9 @@
   parity reference FILE.usda [-o DIR] [--size N]
   parity compare REFERENCE.png CAPTURE.png [--heatmap F] [--max-mean X]
   parity gpu-check [--size N]
+  parity manifest FILE.usda [-o manifest.json]
+  parity match A.usda B.usda [--json]
+  parity rebase FILE.usda -o OUT.usda [--up Y] [--meters-per-unit 0.01]
   parity rules
   parity sample DIR
 """
@@ -190,6 +193,57 @@ def cmd_rules(args) -> int:
     return 0
 
 
+def cmd_manifest(args) -> int:
+    from .manifest import build_manifest, manifest_json
+    stage = _open(args.file)
+    text = manifest_json(build_manifest(stage, _config(args, args.file), include_shot=not args.no_shot))
+    if args.output:
+        Path(args.output).write_text(text)
+        print(f"wrote {args.output}")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_match(args) -> int:
+    """Exit 0 when two exports give Unreal the same data, 1 otherwise."""
+    from .manifest import build_manifest, diff_manifests
+    a, b = _open(args.a), _open(args.b)
+    cfg = _config(args, args.a)
+    diffs = diff_manifests(build_manifest(a, cfg, include_shot=not args.no_shot),
+                           build_manifest(b, cfg, include_shot=not args.no_shot))
+    if args.json:
+        print(json.dumps({"match": not diffs, "differences": diffs}, indent=2))
+    elif diffs:
+        print(f"MISMATCH: {len(diffs)} difference(s) in what Unreal would receive")
+        for d in diffs:
+            print(f"  {d}")
+    else:
+        print(f"MATCH: {args.a} and {args.b} give Unreal the same actors, materials, game data, "
+              "lighting and camera")
+    return 1 if diffs else 0
+
+
+def cmd_rebase(args) -> int:
+    """Bake a new up axis / unit into a copy of the file (or flatten it)."""
+    from .rebase import rebase_stage
+    cfg = _config(args, args.file)
+    up = (args.up or cfg.up_axis).upper()
+    mpu = args.meters_per_unit or cfg.meters_per_unit
+    stage = _open(args.file)
+    if len(stage.GetLayerStack(includeSessionLayers=False)) > 1 or stage.GetRootLayer().subLayerPaths:
+        stage = Usd.Stage.Open(stage.Flatten())
+    else:
+        layer = Sdf.Layer.CreateAnonymous(".usda")
+        layer.TransferContent(stage.GetRootLayer())
+        stage = Usd.Stage.Open(layer)
+    report = rebase_stage(stage, up, mpu)
+    stage.GetRootLayer().Export(args.output)
+    print(report.summary())
+    print(f"wrote {args.output}")
+    return 0
+
+
 def cmd_sample(args) -> int:
     from .sample import build_sample
     paths = build_sample(args.output)
@@ -199,7 +253,7 @@ def cmd_sample(args) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="parity", description="Maya -> USD -> Unreal parity pipeline tools")
+    ap = argparse.ArgumentParser(prog="parity", description="Maya/Blender -> USD -> Unreal parity pipeline tools")
     ap.add_argument("--config", help="parity.toml (default: search upward from the file)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -249,6 +303,26 @@ def main(argv=None) -> int:
     p = sub.add_parser("gpu-check", help="verify the generated GLSL matches the reference (headless WebGL2)")
     p.add_argument("--size", type=int, default=128)
     p.set_defaults(fn=cmd_gpu_check)
+
+    p = sub.add_parser("manifest", help="what Unreal will receive: actors, materials, game data, rig, camera")
+    p.add_argument("file")
+    p.add_argument("-o", "--output")
+    p.add_argument("--no-shot", action="store_true", help="leave out the per-frame camera bake")
+    p.set_defaults(fn=cmd_manifest)
+
+    p = sub.add_parser("match", help="check two exports (e.g. Maya and Blender) give Unreal the same data")
+    p.add_argument("a")
+    p.add_argument("b")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-shot", action="store_true")
+    p.set_defaults(fn=cmd_match)
+
+    p = sub.add_parser("rebase", help="bake a different up axis / units into a copy of a file")
+    p.add_argument("file")
+    p.add_argument("-o", "--output", required=True)
+    p.add_argument("--up", choices=["Y", "Z", "y", "z"], help="target up axis (default: parity.toml)")
+    p.add_argument("--meters-per-unit", type=float, help="target metersPerUnit (default: parity.toml)")
+    p.set_defaults(fn=cmd_rebase)
 
     p = sub.add_parser("rules", help="list validation rules")
     p.set_defaults(fn=cmd_rules)

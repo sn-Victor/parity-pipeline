@@ -21,9 +21,10 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
 
 from .. import gamedata
 from ..cameras import find_cameras, lens_at, shot_camera
-from ..materials import bound_material, read_material
+from ..materials import binding_targets, bound_material, read_material
 from ..materials import find_contract_shader
 from ..schema import GAME_ATTRS_BY_NAME, GAME_BP_NS, MATERIAL_INPUTS_BY_NAME, SUN_ATTR, TOKEN_CHOICES
+from ..rebase import rebase_stage
 from .engine import Context, Severity, rule
 
 E, W, I = Severity.ERROR, Severity.WARNING, Severity.INFO
@@ -55,8 +56,7 @@ def _bound_materials(ctx: Context) -> dict[str, tuple[UsdShade.Material, list[st
         return ctx._cache["bound"]
     out: dict[str, tuple[UsdShade.Material, list[str]]] = {}
     for prim in ctx.prims_of(UsdGeom.Mesh):
-        targets = [prim] + [s.GetPrim() for s in UsdShade.MaterialBindingAPI(prim).GetMaterialBindSubsets()]
-        for t in targets:
+        for t in binding_targets(prim):
             mat = bound_material(t)
             if mat:
                 key = str(mat.GetPath())
@@ -88,8 +88,12 @@ def up_axis(ctx: Context):
         yield ctx.issue("S002", "/", f"upAxis is not authored; tools will guess. Project uses {want}-up.",
                         fix, f"author upAxis = {want}")
     elif UsdGeom.GetStageUpAxis(ctx.stage) != want:
+        def fix():
+            rebase_stage(ctx.stage, want, UsdGeom.GetStageMetersPerUnit(ctx.stage))
         yield ctx.issue("S002", "/", f"upAxis is {UsdGeom.GetStageUpAxis(ctx.stage)} but the project uses {want}. "
-                        "Unreal will convert, but mixing axes across shots breaks layout reuse.", severity=W)
+                        "Unreal will convert, but USD references don't, so mixing axes across files breaks "
+                        "layout reuse.", fix, f"rebase to {want}-up (bakes points, transforms, cameras, skeletons)",
+                        severity=W)
 
 
 @rule("S003", "stage", E, "Units (metersPerUnit) are authored and match the project")
@@ -103,9 +107,12 @@ def units(ctx: Context):
         return
     mpu = UsdGeom.GetStageMetersPerUnit(ctx.stage)
     if not math.isclose(mpu, want, rel_tol=1e-6):
-        yield ctx.issue("S003", "/", f"metersPerUnit is {mpu} but the project uses {want}: everything will import "
-                        f"{mpu / want:g}x too {'big' if mpu > want else 'small'}. Fix the export units in the DCC; "
-                        "changing the metadata alone would not rescale the data.")
+        def fix():
+            rebase_stage(ctx.stage, UsdGeom.GetStageUpAxis(ctx.stage), want)
+        yield ctx.issue("S003", "/", f"metersPerUnit is {mpu} but the project uses {want}. Unreal converts the stage, "
+                        f"but a reference to or from a {want} m/unit file comes in {mpu / want:g}x too "
+                        f"{'big' if mpu > want else 'small'}. Changing the metadata alone would not rescale the data.",
+                        fix, f"rebase to {want} m/unit (bakes the scale into the data)")
 
 
 @rule("S004", "stage", E, "Frame rate matches the project")
@@ -189,7 +196,8 @@ def uvs(ctx: Context):
             continue
         alt = [x.GetPrimvarName() for x in pv.GetPrimvarsWithValues()
                if x.GetTypeName() in (Sdf.ValueTypeNames.TexCoord2fArray, Sdf.ValueTypeNames.Float2Array)]
-        hint = f" Found {alt}: rename the main set to 'st' (mayaUSD does this for map1)." if alt else ""
+        hint = (f" Found {alt}: rename the main set to 'st' (mayaUSD does this for map1; Blender's exporter "
+                f"with rename_uvmaps, which parity_blender enables)." if alt else "")
         yield ctx.issue("G001", p.GetPath(), "No 'st' UVs: textures and lightmaps won't work in Unreal." + hint)
 
 
@@ -260,7 +268,8 @@ def mirrored(ctx: Context):
         m = UsdGeom.Xformable(p).GetLocalTransformation(Usd.TimeCode.Default())
         if m.GetDeterminant3() < 0:
             yield ctx.issue("X001", p.GetPath(), "Negative scale: Unreal flips the winding, which can invert "
-                            "normals and collision. Freeze the transform in Maya before export.")
+                            "normals and collision. Freeze the transform before export (Maya: Freeze "
+                            "Transformations; Blender: Apply > Scale).")
 
 
 @rule("X002", "transform", W, "Gameplay actors have uniform scale")
@@ -274,6 +283,28 @@ def gameplay_scale(ctx: Context):
         if max(s) - min(s) > 1e-4 * max(s):
             yield ctx.issue("X002", p.GetPath(), f"Non-uniform scale {tuple(round(v, 4) for v in s)} on a gameplay "
                             "actor: sphere/capsule collision and Blueprint components don't scale non-uniformly.")
+
+
+def _power_of_ten(v: float) -> bool:
+    if v <= 0 or math.isclose(v, 1.0, rel_tol=1e-4):
+        return False
+    e = math.log10(v)
+    return abs(e - round(e)) < 1e-4
+
+
+@rule("X003", "transform", W, "Unit conversion is baked, not left as a scale on the root")
+def root_unit_scale(ctx: Context):
+    for p in ctx.stage.GetPseudoRoot().GetChildren():
+        if not p.IsA(UsdGeom.Xformable) or not any(c.IsA(UsdGeom.Mesh) for c in Usd.PrimRange(p)):
+            continue
+        m = UsdGeom.Xformable(p).GetLocalTransformation(Usd.TimeCode.Default())
+        s = [Gf.Vec3d(m[i][0], m[i][1], m[i][2]).GetLength() for i in range(3)]
+        if max(s) - min(s) <= 1e-4 * max(s) and _power_of_ten(s[0]):
+            yield ctx.issue("X003", p.GetPath(), f"Root prim is scaled by {s[0]:g}: the exporter converted units "
+                            "with a transform instead of baking them. Unreal will import the meshes "
+                            f"{s[0]:g}x too {'small' if s[0] > 1 else 'big'} on scaled actors, which breaks collision, "
+                            "physics mass and Blueprint spawn scale. Export in project units (parity_blender does "
+                            "this) or bake the scale into the data.")
 
 
 # ============================================================================ M
@@ -296,7 +327,7 @@ def has_contract(ctx: Context):
                             "the material can't be reproduced in Unreal.", severity=E)
         elif pm.converted_from_preview:
             yield ctx.issue("M002", path, "Plain UsdPreviewSurface: it will be converted to the Parity contract, "
-                            "but connected inputs (textures) are lost. Assign the Parity shader in Maya.")
+                            "but connected inputs (textures) are lost. Assign a Parity material in the DCC.")
 
 
 def _contract_materials(ctx: Context):
