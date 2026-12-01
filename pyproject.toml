@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "parity-pipeline"
-version = "0.2.0"
+version = "0.3.0"
 description = "Maya / Blender -> USD -> Unreal pipeline with a shared shading model and game data contract, so the DCC viewport matches the game"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = ["usd-core>=24.0", "numpy>=1.24"]
+dependencies = ["usd-core>=24.0", "numpy>=1.24", "pillow>=10"]     # Pillow: ingest reads textures to pack ORM
 
 [project.optional-dependencies]
 imaging = ["pillow>=10"]

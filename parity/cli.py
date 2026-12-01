@@ -266,6 +266,8 @@ def cmd_ingest(args) -> int:
         print(f"ingested {args.file}: {report.summary()}")
         for item in report.unwrapped:
             print(f"  baked conversion: {item}")
+        for item in report.textures:
+            print(f"  packed: {item}")
         for note in report.notes:
             print(f"  note: {note}")
     else:

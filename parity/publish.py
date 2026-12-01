@@ -24,12 +24,16 @@ from pxr import Sdf, Tf, Usd, UsdGeom, UsdShade
 
 from .config import ProjectConfig
 from .gamedata import canonical, write_game_data
-from .lighting import author_rig
+from .lighting import author_rig, denormalize_lights
 from .materials import ParityMaterial, author_material, bind
 from .rebase import Rebase, RebaseReport, rebase_stage
-from .schema import SCHEMA_VERSION, SHOT_CAMERA_ATTR, SHOT_LAYER_KEY, LightingRig
-
-PROVENANCE_KEY = "paritySource"
+from .schema import (
+    PROVENANCE_KEY,
+    SCHEMA_VERSION,
+    SHOT_CAMERA_ATTR,
+    SHOT_LAYER_KEY,
+    LightingRig,
+)
 
 
 @dataclass
@@ -114,8 +118,9 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
     cfg = config
     result = PublishResult()
 
-    # 1. units, axes, time and UVs
+    # 1. units, axes, time and UVs; lights in the one form Unreal reads (normalize folded in)
     export_up = _apply_units(stage, cfg, result)
+    denormalize_lights(stage)
     stage.SetTimeCodesPerSecond(cfg.fps)
     stage.SetFramesPerSecond(cfg.fps)
     if spec.frame_range:

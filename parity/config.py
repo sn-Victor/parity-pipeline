@@ -19,6 +19,9 @@ class ProjectConfig:
     albedo_min: float = 0.012              # linear; ~sRGB 30
     albedo_max: float = 0.87               # linear; ~sRGB 240
     texture_roots: list[str] = field(default_factory=list)
+    # the camera sensor width for formats that store only a field of view (glTF):
+    # the lens is rebuilt on this sensor, so a camera made on it comes back exactly
+    sensor_width_mm: float = 36.0
     # Unreal side
     content_root: str = "/Game/Parity"
     master_lit: str = "/Game/Parity/Materials/M_Parity_Lit"
@@ -26,7 +29,7 @@ class ProjectConfig:
     lighting_mpc: str = "/Game/Parity/Materials/MPC_ParityLighting"
 
     @classmethod
-    def load(cls, path: str | Path | None = None) -> "ProjectConfig":
+    def load(cls, path: str | Path | None = None) -> ProjectConfig:
         """Load parity.toml. With no path, search the working directory upward."""
         if path is None:
             path = find_config()
