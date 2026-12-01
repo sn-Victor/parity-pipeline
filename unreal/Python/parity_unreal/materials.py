@@ -4,7 +4,8 @@ from __future__ import annotations
 import unreal
 
 from parity.config import ProjectConfig
-from parity.materials import ParityMaterial
+from parity.materials import ParityMaterial, master_path
+from parity.schema import TEXTURE_INPUTS
 
 from .compat import EAL, MEL, get_or_create, linear_color, log, set_props, warn
 from .textures import import_texture
@@ -12,13 +13,12 @@ from .textures import import_texture
 SCALARS = ("metallic", "roughness", "specular", "emissiveIntensity", "opacity", "opacityMaskClip",
            "rampSteps", "rampSoftness", "rimStrength")
 VECTORS = ("baseColor", "emissiveColor", "shadowTint", "rimColor")
-TEXTURES = ("baseColorTexture", "ormTexture", "normalTexture", "emissiveTexture")
+TEXTURES = TEXTURE_INPUTS
 BLEND = {"opaque": "BLEND_OPAQUE", "masked": "BLEND_MASKED", "translucent": "BLEND_TRANSLUCENT"}
 
 
 def master_for(pm: ParityMaterial, cfg: ProjectConfig):
-    path = pm.get("unrealMaster") or (cfg.master_stylized if pm.get("shadingModel") == "stylized"
-                                      else cfg.master_lit)
+    path = master_path(pm, cfg)            # the same rule parity.manifest predicts with
     master = EAL.load_asset(path)
     if master is None:
         raise RuntimeError(f"master material {path} missing: run parity_unreal.build_masters()")

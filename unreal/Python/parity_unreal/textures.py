@@ -9,11 +9,11 @@ Texture settings are where engine imports most often break parity:
 from __future__ import annotations
 
 import os
-import struct
 import tempfile
-import zlib
 
 import unreal
+
+from parity.png import write_png_rgb8
 
 from .compat import EAL, asset_tools, log, set_props
 
@@ -28,15 +28,8 @@ SLOT_SETTINGS = {
 
 
 def _write_png(path: str, rgb: tuple[int, int, int], size: int = 4) -> None:
-    """Minimal PNG writer (Unreal's Python has no imaging library)."""
-    raw = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
-
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-    with open(path, "wb") as f:
-        f.write(png)
+    """A size x size solid-colour PNG."""
+    write_png_rgb8(path, size, size, [bytes(rgb) * size] * size)
 
 
 def import_texture(file_path: str, folder: str, slot: str, normal_convention: str = "opengl", name=None):
