@@ -48,9 +48,15 @@ Comparing USD files directly can't tell you whether two exports are equivalent. 
 
 It is also what makes the Blender side testable without Unreal or Maya. The in-Blender tests compare a Blender export against the same scene written by hand in Maya's conventions, and Maya-authored assets against their Blender round trip.
 
+## 11. Normalise at the door, for every other DCC
+A studio can't give every tool a Parity package, so the contract is also enforced on the way in. `parity.ingest` turns what other exporters commonly write into what the Parity exporters write. It merges transform-and-shape pairs into one prim, bakes root conversion wrappers, dissolves exporter-generated roots, fixes prim names and rebases units. It also reads UsdPreviewSurface networks into the contract with their textures and maps Maya-style `game_*` properties. Formats USD can't read go through Blender's importers and the Parity exporter, so they reach the same code. Each step is checked the same way as the exporters: the same scene in another tool's form must produce the same manifest as the native file.
+
+What the contract can't express (separate roughness and metallic maps, MaterialX-only materials, another exporter's light units, a glTF camera's lens) is reported as a note, not approximated silently. On the engine side, the importer finishes by reading the level back and diffing it against the manifest, which turns "the file is right" into "the level is right".
+
 ## Next steps
 - Run and harden the Maya and Unreal packages inside the applications (see the README's testing table). The Blender add-on has been run in Blender; the Maya exporter now goes through the same `parity.publish` code, which narrows what remains untested there.
-- After import, have the Unreal package check the level against the manifest (actor transforms, tags, collision), closing the loop from "the file is right" to "the level is right".
+- Run the level check (`parity_unreal.verify`) inside Unreal and tune it against the USD importer's actor layout. It is written and unit-tested here, but has not run in the engine.
+- Pack separate roughness/metallic maps into an ORM texture on ingest, so those materials also come across exactly.
 - A C++ `FUsdSchemaTranslator` for `game:*`, so Unreal's live USD Stage actor applies game data without a post-import pass.
 - Live sync: watch the USD layers and re-run the importer incrementally on save.
 - Round trip: write in-engine layout changes back to an override layer.
