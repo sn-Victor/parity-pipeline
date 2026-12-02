@@ -72,20 +72,39 @@ def run_case(cmds, name: str, usd: str, manifest: str, out_dir: str, cfg) -> dic
             "validation": report.summary(), "export": out}
 
 
+def _write(checks_dir: str, results: dict) -> str:
+    path = os.path.join(checks_dir, "maya_results.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, default=str)
+    return path
+
+
 def run(checks_dir: str, only=(), out_dir: str | None = None) -> dict:
+    """Every case (or those in only). A failure before the cases run is written
+    to maya_results.json too, so a headless run always says what happened."""
     cmds, standalone = _maya()
+    checks_dir = os.path.abspath(checks_dir)
+    try:
+        return _run_cases(cmds, checks_dir, only, out_dir)
+    except Exception:  # noqa: BLE001
+        results = {"maya": cmds.about(version=True), "cases": {}, "error": traceback.format_exc()}
+        print(results["error"])
+        _write(checks_dir, results)
+        return results
+    finally:
+        if standalone:
+            import maya.standalone
+            maya.standalone.uninitialize()
+
+
+def _run_cases(cmds, checks_dir: str, only, out_dir: str | None) -> dict:
     from parity.config import ProjectConfig
     cfg = ProjectConfig()
-    checks_dir = os.path.abspath(checks_dir)
     out_dir = os.path.abspath(out_dir or os.path.join(checks_dir, "_maya"))
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(checks_dir, "checks.json"), encoding="utf-8") as f:
         cases = json.load(f)["cases"]
-    try:
-        usd_version = cmds.pluginInfo("mayaUsdPlugin", query=True, version=True)
-    except RuntimeError:
-        usd_version = None
-    results = {"maya": cmds.about(version=True), "mayaUSD": usd_version, "cases": {}}
+    results = {"maya": cmds.about(version=True), "mayaUSD": None, "cases": {}}
     for name, case in cases.items():
         if only and name not in only:
             continue
@@ -103,13 +122,12 @@ def run(checks_dir: str, only=(), out_dir: str | None = None) -> dict:
             print(f"    {line}")
         if result["status"] == "ERROR":
             print(result["trace"])
-    path = os.path.join(checks_dir, "maya_results.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2, default=str)
+    try:
+        results["mayaUSD"] = cmds.pluginInfo("mayaUsdPlugin", query=True, version=True)   # loaded by the imports
+    except RuntimeError:
+        pass
+    path = _write(checks_dir, results)
     print(f"[Parity] Maya {results['maya']}, mayaUSD {results['mayaUSD']}: results in {path}")
-    if standalone:
-        import maya.standalone
-        maya.standalone.uninitialize()
     return results
 
 
@@ -122,7 +140,8 @@ def main(argv: list[str]) -> int:
         return 2
     only = [argv[i + 1] for i, a in enumerate(argv) if a == "--only"]
     results = run(checks, only, arg("--out"))
-    return 0 if all(r["status"] == "PASS" for r in results["cases"].values()) else 1
+    cases = results["cases"].values()
+    return 0 if cases and not results.get("error") and all(r["status"] == "PASS" for r in cases) else 1
 
 
 if __name__ == "__main__":

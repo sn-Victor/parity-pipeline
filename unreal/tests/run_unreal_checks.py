@@ -149,9 +149,32 @@ def run_case(name: str, usd: str, manifest_path: str, folder: str) -> dict:
             "import": {k: str(v) for k, v in imported.items()}, "lights": _lights_report(manifest)}
 
 
+def _write(checks_dir: str, results: dict) -> str:
+    path = os.path.join(checks_dir, "unreal_results.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, default=str)
+    return path
+
+
 def run(checks_dir: str, only=(), quit_when_done: bool = False) -> dict:
-    import parity_unreal
+    """Every case (or those in only). A failure before the cases run is written
+    to unreal_results.json too, and with quit_when_done the editor quits either
+    way, so a headless editor is never left open."""
     checks_dir = os.path.abspath(checks_dir)
+    try:
+        return _run_cases(checks_dir, only)
+    except Exception:  # noqa: BLE001
+        results = {"unreal": unreal.SystemLibrary.get_engine_version(), "cases": {}, "error": traceback.format_exc()}
+        unreal.log_error(results["error"])
+        _write(checks_dir, results)
+        return results
+    finally:
+        if quit_when_done:
+            unreal.SystemLibrary.quit_editor()
+
+
+def _run_cases(checks_dir: str, only) -> dict:
+    import parity_unreal
     with open(os.path.join(checks_dir, "checks.json"), encoding="utf-8") as f:
         cases = json.load(f)["cases"]
     run_root = f"{ROOT}/{time.strftime('%Y%m%d_%H%M%S')}"
@@ -174,12 +197,8 @@ def run(checks_dir: str, only=(), quit_when_done: bool = False) -> dict:
             unreal.log_warning(f"    {line}")
         if result["status"] == "ERROR":
             unreal.log_error(result["trace"])
-    path = os.path.join(checks_dir, "unreal_results.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(results, f, indent=2, default=str)
+    path = _write(checks_dir, results)
     unreal.log(f"[Parity] Unreal {results['unreal']}: results in {path}")
-    if quit_when_done:
-        unreal.SystemLibrary.quit_editor()
     return results
 
 
@@ -192,7 +211,8 @@ def main(argv: list[str]) -> int:
         return 2
     only = [argv[i + 1] for i, a in enumerate(argv) if a == "--only"]
     results = run(checks, only, "--quit" in argv)
-    return 0 if all(r["status"] == "PASS" for r in results["cases"].values()) else 1
+    cases = results["cases"].values()
+    return 0 if cases and not results.get("error") and all(r["status"] == "PASS" for r in cases) else 1
 
 
 if __name__ == "__main__":

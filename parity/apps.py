@@ -1,0 +1,232 @@
+"""Running the check cases in the Maya and Unreal installed on this machine:
+`parity checks DIR --run`.
+
+Finds mayapy and UnrealEditor-Cmd (or takes their paths), runs
+maya/tests/run_maya_checks.py and unreal/tests/run_unreal_checks.py on the
+cases in DIR, and reads back the results each writes there. Unreal needs a
+project to open, so a throwaway one is written to DIR/_unreal_project with the
+plugins parity_unreal uses. Its derived-data cache stays inside it, which keeps
+the shaders a first run compiles off the profile drive.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MAYA_SCRIPT = os.path.join(REPO, "maya", "tests", "run_maya_checks.py")
+UNREAL_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_checks.py")
+
+MAYA_GLOBS = [r"C:\Program Files\Autodesk\Maya*\bin\mayapy.exe",
+              "/Applications/Autodesk/maya*/Maya.app/Contents/bin/mayapy",
+              "/usr/autodesk/maya*/bin/mayapy"]
+UNREAL_GLOBS = [r"C:\Program Files\Epic Games\UE_*"]
+# (plugin, optional): a missing optional plugin is skipped instead of stopping the project from opening.
+UNREAL_PLUGINS = (("PythonScriptPlugin", False), ("USDImporter", False), ("EditorScriptingUtilities", True))
+# The Python running this must not leak into the applications' own interpreters.
+PYTHON_ENV = {"PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"}
+
+MAYA_TIMEOUT = 30 * 60
+UNREAL_TIMEOUT = 3 * 60 * 60          # a first run compiles the engine's shaders
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", text)) or (0,)
+
+
+def _registry(root: str, subpath: str, value: str) -> list[tuple[str, str]]:
+    """(subkey, value) for each subkey of HKLM\\root holding subpath\\value; [] off Windows."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    found = []
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, root)
+    except OSError:
+        return []
+    with key:
+        i = 0
+        while True:
+            try:
+                name = winreg.EnumKey(key, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                with winreg.OpenKey(key, f"{name}\\{subpath}" if subpath else name) as sub:
+                    found.append((name, str(winreg.QueryValueEx(sub, value)[0])))
+            except OSError:
+                pass
+    return found
+
+
+def _newest(candidates: list[tuple[tuple[int, ...], str]]) -> str | None:
+    existing = [(v, p) for v, p in candidates if os.path.isfile(p)]
+    return max(existing)[1] if existing else None
+
+
+def find_mayapy() -> str | None:
+    """$PARITY_MAYAPY, else the newest mayapy: the installs Maya registers,
+    the standard install folders, then PATH."""
+    if os.environ.get("PARITY_MAYAPY"):
+        return os.environ["PARITY_MAYAPY"]
+    candidates = [(_version(v), os.path.join(loc, "bin", "mayapy.exe"))
+                  for v, loc in _registry(r"SOFTWARE\Autodesk\Maya", r"Setup\InstallPath", "MAYA_INSTALL_LOCATION")]
+    candidates += [(_version(p), p) for pattern in MAYA_GLOBS for p in glob.glob(pattern)]
+    return _newest(candidates) or shutil.which("mayapy")
+
+
+def unreal_editor(engine_root: str) -> str:
+    return os.path.join(engine_root, "Engine", "Binaries", "Win64", "UnrealEditor-Cmd.exe")
+
+
+def find_unreal() -> str | None:
+    """$PARITY_UNREAL, else the newest UnrealEditor-Cmd: engines the Epic
+    launcher installed, engines in the registry, then the standard folder."""
+    if os.environ.get("PARITY_UNREAL"):
+        return os.environ["PARITY_UNREAL"]
+    roots = []
+    launcher = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
+                            "Epic", "UnrealEngineLauncher", "LauncherInstalled.dat")
+    try:
+        with open(launcher, encoding="utf-8") as f:
+            roots += [(_version(i["AppName"]), i["InstallLocation"]) for i in json.load(f).get("InstallationList", [])
+                      if str(i.get("AppName", "")).startswith("UE_")]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    roots += [(_version(v), loc) for v, loc in _registry(r"SOFTWARE\EpicGames\Unreal Engine", "", "InstalledDirectory")]
+    roots += [(_version(p), p) for pattern in UNREAL_GLOBS for p in glob.glob(pattern)]
+    return _newest([(v, unreal_editor(root)) for v, root in roots])
+
+
+def unreal_version(editor: str) -> str | None:
+    """"5.8" from the engine's Build.version, which is what a project names it by."""
+    engine = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(editor))))
+    try:
+        with open(os.path.join(engine, "Build", "Build.version"), encoding="utf-8") as f:
+            v = json.load(f)
+        return f"{v['MajorVersion']}.{v['MinorVersion']}"
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def unreal_project(folder: str, engine_version: str | None) -> str:
+    """A Blueprint-only project with the plugins parity_unreal needs, its
+    derived-data cache kept inside it. Returns the .uproject."""
+    for sub in ("Config", "Content"):
+        os.makedirs(os.path.join(folder, sub), exist_ok=True)
+    uproject = os.path.join(folder, "ParityChecks.uproject")
+    plugins = [{"Name": name, "Enabled": True, **({"Optional": True} if optional else {})}
+               for name, optional in UNREAL_PLUGINS]
+    with open(uproject, "w", encoding="utf-8") as f:
+        json.dump({"FileVersion": 3, "EngineAssociation": engine_version or "", "Category": "",
+                   "Description": "Parity in-app checks, written by `parity checks --run`",
+                   "Plugins": plugins}, f, indent="\t")
+    with open(os.path.join(folder, "Config", "DefaultEngine.ini"), "w", encoding="utf-8") as f:
+        f.write(f"[Zen.AutoLaunch]\nDataPath={unreal_cache(folder)}/Zen\n")
+    return uproject
+
+
+def unreal_cache(project_folder: str) -> str:
+    return os.path.join(project_folder, "DerivedDataCache").replace("\\", "/")
+
+
+def unreal_command(editor: str, uproject: str, args=()) -> str:
+    """The editor's command line. -ExecutePythonScript takes the script and its
+    arguments as one quoted value, which list2cmdline can't write."""
+    script = UNREAL_SCRIPT.replace("\\", "/")
+    if " " in script:
+        raise RuntimeError(f"Unreal can't run a script from a path with spaces: {script}")
+    value = " ".join([script, *args])
+    return (f'"{editor}" "{uproject}" -ExecutePythonScript="{value}" '
+            "-unattended -nosplash -nopause -nosound -stdout -FullStdOutLogOutput")
+
+
+def app_env(extra: dict | None = None) -> dict:
+    env = {k: v for k, v in os.environ.items() if k.upper() not in PYTHON_ENV}
+    env.update(extra or {})
+    return env
+
+
+def _only(only) -> list[str]:
+    return [arg for case in only for arg in ("--only", case)]
+
+
+def _run(cmd, log: str, env: dict, timeout: float) -> tuple[int | None, float]:
+    t0 = time.time()
+    with open(log, "w", encoding="utf-8", errors="replace") as out:
+        try:
+            code = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, env=env, timeout=timeout,
+                                  check=False).returncode
+        except subprocess.TimeoutExpired:
+            code = None
+    return code, round(time.time() - t0, 1)
+
+
+def _results(path: str, app: str, code: int | None, seconds: float, log: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            results = json.load(f)
+    except (OSError, ValueError):
+        why = "timed out" if code is None else f"exit code {code}"
+        results = {"cases": {}, "error": f"{app} wrote no results ({why}); see {log}"}
+    results.update(exit_code=code, seconds=seconds, log=log)
+    return results
+
+
+def _fresh(path: str) -> str:
+    if os.path.exists(path):
+        os.remove(path)             # a result left by an earlier run must not pass for this one
+    return path
+
+
+def run_maya(mayapy: str, checks_dir: str, only=(), timeout: float = MAYA_TIMEOUT) -> dict:
+    checks_dir = os.path.abspath(checks_dir)
+    results = _fresh(os.path.join(checks_dir, "maya_results.json"))
+    log = os.path.join(checks_dir, "maya.log")
+    code, seconds = _run([mayapy, MAYA_SCRIPT, "--checks", checks_dir, *_only(only)], log, app_env(), timeout)
+    return _results(results, "Maya", code, seconds, log)
+
+
+def run_unreal(editor: str, checks_dir: str, only=(), timeout: float = UNREAL_TIMEOUT) -> dict:
+    checks_dir = os.path.abspath(checks_dir)
+    results = _fresh(os.path.join(checks_dir, "unreal_results.json"))
+    log = os.path.join(checks_dir, "unreal.log")
+    folder = os.path.join(checks_dir, "_unreal_project")
+    project = unreal_project(folder, unreal_version(editor))
+    env = app_env({"PARITY_CHECKS": checks_dir, "UE-LocalDataCachePath": f"{unreal_cache(folder)}/Local"})
+    code, seconds = _run(unreal_command(editor, project, ["--quit", *_only(only)]), log, env, timeout)
+    return _results(results, "Unreal", code, seconds, log)
+
+
+def passed(results: dict) -> bool:
+    cases = results.get("cases") or {}
+    return not results.get("error") and bool(cases) and all(c.get("status") == "PASS" for c in cases.values())
+
+
+def summary(app: str, results: dict) -> list[str]:
+    """One line per case and a line per difference, under a heading with the version."""
+    cases = results.get("cases") or {}
+    version = results.get(app.lower()) or ""
+    head = f"{app} {version}".strip()
+    if results.get("error"):
+        lines = [f"{head}: ERROR {results['error'].strip().splitlines()[-1]}"]
+    else:
+        ok = sum(c.get("status") == "PASS" for c in cases.values())
+        lines = [f"{head}: {ok} of {len(cases)} cases pass ({results.get('seconds', '?')} s)"]
+    for name, case in cases.items():
+        lines.append(f"  [{case.get('status')}] {name}")
+        lines += [f"      {d}" for d in case.get("differences", [])[:25]]
+        if case.get("status") == "ERROR":
+            lines.append(f"      {case.get('error')}")
+    return lines
+
+
+__all__ = ["find_mayapy", "find_unreal", "passed", "run_maya", "run_unreal", "summary", "unreal_command",
+           "unreal_project"]

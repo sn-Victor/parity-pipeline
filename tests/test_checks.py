@@ -109,6 +109,25 @@ def test_the_unreal_check_script_imports(isolated_modules):
     assert callable(module.run) and module.main([]) == 2
 
 
+def test_a_failed_maya_run_still_writes_its_results(isolated_modules, tmp_path):
+    _stub_maya()
+    sys.path.insert(0, str(ROOT / "maya" / "tests"))
+    module = importlib.import_module("run_maya_checks")
+    assert module.main(["--checks", str(tmp_path)]) == 1                 # no checks.json there
+    results = json.loads((tmp_path / "maya_results.json").read_text())
+    assert results["cases"] == {} and "checks.json" in results["error"]
+
+
+def test_a_failed_unreal_run_still_writes_its_results_and_quits(isolated_modules, tmp_path):
+    unreal = sys.modules["unreal"] = mock.MagicMock()
+    sys.path.insert(0, str(ROOT / "unreal" / "tests"))
+    module = importlib.import_module("run_unreal_checks")
+    assert module.main(["--checks", str(tmp_path), "--quit"]) == 1
+    results = json.loads((tmp_path / "unreal_results.json").read_text())
+    assert results["cases"] == {} and "checks.json" in results["error"]
+    unreal.SystemLibrary.quit_editor.assert_called_once()
+
+
 def test_the_maya_export_drops_maya_usds_copy_of_the_rig_sun(isolated_modules):
     """publish writes the rig's sun; the light mayaUSD exported for it would be
     a second sun in Unreal."""

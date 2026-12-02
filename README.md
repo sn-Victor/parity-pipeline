@@ -229,6 +229,12 @@ mayapy maya/tests/run_maya_checks.py --checks D:/parity_checks
 UnrealEditor-Cmd.exe Game.uproject -ExecutePythonScript="<repo>/unreal/tests/run_unreal_checks.py --checks D:/parity_checks --quit" -unattended -nosplash
 ```
 
+On the machine that has the applications, `parity checks D:/parity_checks --run` does all of that.
+- It finds the newest installed `mayapy` and `UnrealEditor-Cmd`; `--maya` / `--unreal` take explicit paths.
+- It writes a throwaway Unreal project with the USD Importer and Python plugins into `D:/parity_checks/_unreal_project`, runs both scripts and prints one line per case.
+- The project's derived-data cache stays inside it. A first run compiles Unreal's shaders, so put the folder on a drive with a few GB free.
+- `--only CASE` and `--skip maya|unreal` narrow the run. Each application's output goes to `maya.log` / `unreal.log` in the folder.
+
 - **Maya** imports each case with `parity_maya`, exports it again and compares what Unreal would get from Maya's file with the case (lights, textures and rig included). Also from the Script Editor: `run_maya_checks.run(r"D:/parity_checks")`.
 - **Unreal** imports each case into its own level with `import_shot` and runs the level check, then checks what that doesn't cover yet: the ORM texture's settings and binding, and the rig sun's intensity and angle. It also records every light Unreal's USD importer made next to the file's values (reported, not failed: the level check doesn't model Unreal's light units yet). From the editor: `py "<repo>/unreal/tests/run_unreal_checks.py" --checks "D:/parity_checks"`.
 
@@ -237,7 +243,7 @@ Each writes `maya_results.json` / `unreal_results.json` into the checks folder, 
 ## What is tested here, and what isn't
 | Part | Status |
 |---|---|
-| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases, CLI | 213 automated tests, run in CI |
+| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 224 automated tests, run in CI |
 | Shader library: GLSL, GLSL ES, HLSL and Blender GLSL compile; GPU output == reference | automated, in CI |
 | Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, FBX / glTF / OBJ / stock-USD / MaterialX ingest, ORM packing from separate maps, stock-export lights, Parity lights through Blender and back, the `parity checks` cases, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof tables). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
 | Maya and Unreal packages | **run inside Maya 2027 and Unreal Engine 5.8.** Those runs are manual: CI can't install either application, so there the packages are import-checked against stubbed `maya`/`unreal` modules, and the pure logic in them (name mapping, prim paths, face runs, the level check's comparison) is unit-tested. That includes the Unreal level check and the masters' opacity wiring. The Maya exporter uses the same `parity.publish` code the Blender tests exercise. Older versions may need small API fixes; `compat.py` and the mayaUSD flag fallback exist for exactly this. Changes since those runs (the Unreal rig sun's angle; light units through the shared publish step; the Maya rig keeping the sun's angle and one sun through mayaUSD) are checked by `run_maya_checks.py` / `run_unreal_checks.py` (see *Checking inside Maya and Unreal*), which haven't been run in the apps yet. |
@@ -255,6 +261,7 @@ parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   publish.py       the post-process every DCC exporter shares (PublishSpec → Parity layer)
   ingest.py        any DCC's USD (or FBX/glTF/... via Blender) → the contract: `parity ingest`
   checks.py        the cases the in-app checks run: `parity checks`
+  apps.py          finds Maya and Unreal and runs those checks in them: `parity checks --run`
   manifest.py      what Unreal will receive; diffing two manifests is `parity match`
   cameras.py       shot info, camera bake, Euler unwrapping
   lighting.py      shared lighting rig as UsdLux; light values as Unreal reads them

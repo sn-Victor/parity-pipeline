@@ -287,10 +287,28 @@ def cmd_checks(args) -> int:
     for case, info in build_checks(args.output, _config(args, args.output)).items():
         print(f"{case:18} {info['usd']}")
         print(f"{'':18} {info['report']}")
-    print("Maya:   mayapy maya/tests/run_maya_checks.py --checks", args.output)
-    print("Unreal: UnrealEditor-Cmd <Project>.uproject -ExecutePythonScript=\"unreal/tests/run_unreal_checks.py"
-          f" --checks {args.output}\" -unattended -nosplash")
-    return 0
+    if not (args.run or args.maya or args.unreal):
+        print("Maya:   mayapy maya/tests/run_maya_checks.py --checks", args.output)
+        print("Unreal: UnrealEditor-Cmd <Project>.uproject -ExecutePythonScript=\"unreal/tests/run_unreal_checks.py"
+              f" --checks {args.output}\" -unattended -nosplash")
+        print(f"Both, with the applications installed here: parity checks {args.output} --run")
+        return 0
+    from . import apps
+    ok = True
+    for app, exe, find, run in (("Maya", args.maya, apps.find_mayapy, apps.run_maya),
+                                ("Unreal", args.unreal, apps.find_unreal, apps.run_unreal)):
+        if app.lower() in args.skip:
+            continue
+        exe = exe or find()
+        if not exe:
+            print(f"{app}: not installed here; pass --{app.lower()} PATH to use one elsewhere")
+            ok = False
+            continue
+        print(f"{app}: running the cases with {exe}", flush=True)
+        results = run(exe, args.output, args.only)
+        print("\n".join(apps.summary(app, results)), flush=True)
+        ok = ok and apps.passed(results)
+    return 0 if ok else 1
 
 
 def cmd_sample(args) -> int:
@@ -386,6 +404,11 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("checks", help="write the cases the Maya and Unreal check scripts run")
     p.add_argument("output")
+    p.add_argument("--run", action="store_true", help="then run them in the Maya and Unreal installed here")
+    p.add_argument("--maya", help="the mayapy to run them with (implies --run)")
+    p.add_argument("--unreal", help="the UnrealEditor-Cmd to run them with (implies --run)")
+    p.add_argument("--only", action="append", default=[], metavar="CASE", help="run only this case (repeatable)")
+    p.add_argument("--skip", action="append", default=[], choices=("maya", "unreal"), help="don't run in this one")
     p.set_defaults(fn=cmd_checks)
 
     p = sub.add_parser("sample", help="write the sample assets and shots")
