@@ -142,14 +142,33 @@ def _size_attrs(prim: Usd.Prim) -> list:
     return [a for a in (prim.GetAttribute(f"inputs:{n}") for n in ("radius", "width", "height", "length")) if a]
 
 
-def _scale_attr(attr, k: float) -> None:
+def _scale_attr(attr, k: float, fallback: bool = False) -> None:
+    """Multiply an attribute's samples and default by k; fallback: also an
+    unauthored attribute (its schema fallback, authored scaled)."""
     times = attr.GetTimeSamples()
     for t in times:
         attr.Set(attr.Get(t) * k, t)
-    if attr.HasAuthoredValue() and (not times or attr.Get() is not None):
-        value = attr.Get()
-        if value is not None:
-            attr.Set(value * k)
+    if (attr.HasAuthoredValue() or fallback) and not times and attr.Get() is not None:
+        attr.Set(attr.Get() * k)
+
+
+def _rescale_by_area(prim: Usd.Prim, mpu: float, power: int) -> bool:
+    """intensity * (area in m²)^power at every sample (sizes may be animated);
+    False for a zero-size light."""
+    intensity = UsdLux.LightAPI(prim).GetIntensityAttr()
+    times = sorted(set(intensity.GetTimeSamples()).union(*(a.GetTimeSamples() for a in _size_attrs(prim))))
+    codes = [Usd.TimeCode(t) for t in times] or [Usd.TimeCode.Default()]
+    areas = [emitting_area(prim, t) for t in codes]
+    if not all(areas):
+        return False
+    values = [intensity.Get(t) * (a * mpu * mpu) ** power for t, a in zip(codes, areas)]
+    if times:
+        intensity.Clear()
+        for t, v in zip(codes, values):
+            intensity.Set(v, t)
+    else:
+        intensity.Set(values[0])
+    return True
 
 
 def denormalize_lights(stage: Usd.Stage) -> list[str]:
@@ -168,20 +187,8 @@ def denormalize_lights(stage: Usd.Stage) -> list[str]:
         flag = light.GetNormalizeAttr()
         if not flag or not flag.Get():
             continue
-        if is_area_light(prim):
-            intensity = light.GetIntensityAttr()
-            times = sorted(set(intensity.GetTimeSamples()).union(*(a.GetTimeSamples() for a in _size_attrs(prim))))
-            codes = [Usd.TimeCode(t) for t in times] or [Usd.TimeCode.Default()]
-            areas = [emitting_area(prim, t) for t in codes]
-            if not all(areas):
-                continue                            # a zero-size light: nothing to divide by
-            values = [intensity.Get(t) / (a * mpu * mpu) for t, a in zip(codes, areas)]
-            if times:
-                intensity.Clear()
-                for t, v in zip(codes, values):
-                    intensity.Set(v, t)
-            else:
-                intensity.Set(values[0])
+        if is_area_light(prim) and not _rescale_by_area(prim, mpu, -1):
+            continue                                # a zero-size light: nothing to divide by
         flag.Set(False)
         changed.append(str(prim.GetPath()))
     return changed
@@ -211,6 +218,29 @@ def blender_exporter_lights(stage: Usd.Stage) -> list[str]:
             if light.GetAngleAttr().HasAuthoredValue():
                 _scale_attr(light.GetAngleAttr(), 2.0)
             changed.append(str(prim.GetPath()))
+    return changed
+
+
+def to_blender_importer(stage: Usd.Stage, blender_convention: bool = False) -> list[str]:
+    """Put lights in the form Blender's USD importer reads (it takes every
+    light as Blender's exporter writes it: power / pi whatever normalize says,
+    a sun's Strength / 4 at half its angle), so it recovers the light the file
+    means: area lights with normalize off get it back on (intensity * area in
+    m²), suns get Blender's convention unless the file has it already
+    (blender_convention: straight from Blender's exporter). Returns the paths
+    changed."""
+    mpu = UsdGeom.GetStageMetersPerUnit(stage)
+    changed = []
+    for prim in stage.Traverse():
+        if prim.IsA(UsdLux.DistantLight) and not blender_convention:
+            light = UsdLux.DistantLight(prim)
+            _scale_attr(light.GetIntensityAttr(), 1.0 / BLENDER_SUN_SCALE, fallback=True)
+            _scale_attr(light.GetAngleAttr(), 0.5, fallback=True)
+            changed.append(str(prim.GetPath()))
+        elif is_area_light(prim) and not UsdLux.LightAPI(prim).GetNormalizeAttr().Get():
+            if _rescale_by_area(prim, mpu, 1):
+                UsdLux.LightAPI(prim).GetNormalizeAttr().Set(True)
+                changed.append(str(prim.GetPath()))
     return changed
 
 

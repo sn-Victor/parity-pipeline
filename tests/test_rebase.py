@@ -9,7 +9,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdSkel, Vt
 
 from parity.convert import convert_point
 from parity.manifest import build_manifest, diff_manifests
-from parity.rebase import Rebase, axis_rotation, rebase_stage
+from parity.rebase import Rebase, axis_rotation, rebase_stage, root_conversion
 from parity.validate import validate
 
 
@@ -221,3 +221,20 @@ def test_rebase_into_override_layer_leaves_original_untouched(tmp_path):
     rebase_stage(stage, "Y", 0.01)
     assert diff_manifests(before, build_manifest(stage)) == []
     assert src.read_text() == original_text
+
+
+def test_only_a_group_can_be_a_conversion_wrapper():
+    """unwrap converts what is below the prim and drops the prim's own
+    transform, so a light's axis rotation (its aim) or a mesh's own placement
+    must never be taken for an exporter's conversion wrapper."""
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    light = UsdLux.DistantLight.Define(stage, "/Sun")
+    UsdGeom.XformCommonAPI(light).SetRotate((-90, 0, 0))
+    group = UsdGeom.Xform.Define(stage, "/root")
+    UsdGeom.XformCommonAPI(group).SetRotate((-90, 0, 0))
+    lonely = UsdGeom.Xform.Define(stage, "/empty")
+    UsdGeom.XformCommonAPI(lonely).SetRotate((-90, 0, 0))
+    _box(stage, "/root/Box")
+    assert root_conversion(light.GetPrim()) is None and root_conversion(lonely.GetPrim()) is None
+    assert root_conversion(group.GetPrim()) is not None

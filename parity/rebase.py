@@ -360,9 +360,14 @@ def root_conversion(prim: Usd.Prim) -> Rebase | None:
     """When prim's own transform is just an up-axis and/or unit conversion -
     the rotate(-90) / scale(100) some exporters wrap a scene in - the Rebase it
     amounts to: from the convention its children are authored in to the
-    stage's. None for any other transform (or none)."""
+    stage's. None for any other transform (or none), and for prims that can't
+    be wrappers: a mesh, camera or light places itself (a light's or camera's
+    axis rotation is its aim), and a group with nothing transformable below it
+    has nothing to carry the conversion."""
     xf = UsdGeom.Xformable(prim)
     if not xf or not xf.GetOrderedXformOps() or xf.GetResetXformStack() or xf.TransformMightBeTimeVarying():
+        return None
+    if prim.IsA(UsdGeom.Gprim) or is_aimed(prim) or not any(c.IsA(UsdGeom.Xformable) for c in prim.GetAllChildren()):
         return None
     m = xf.GetLocalTransformation(Usd.TimeCode.Default())
     rows = [Gf.Vec3d(m[i][0], m[i][1], m[i][2]) for i in range(3)]

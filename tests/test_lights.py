@@ -145,6 +145,36 @@ def test_publish_folds_normalize_before_the_rebase():
     assert diff_manifests({"l": before}, {"l": after}) == []
 
 
+def test_blender_importer_gets_lights_in_its_exporters_units():
+    """Blender's USD importer reads power / pi for every light and a sun's
+    Strength / 4 at half its angle; Parity's form is turned back into that."""
+    from parity.lighting import to_blender_importer
+    stage = blender_lights(stage_in(1.0))
+    denormalize_lights(stage)
+    for path in ("/Sun",):
+        light = UsdLux.DistantLight(stage.GetPrimAtPath(path))
+        light.GetIntensityAttr().Set(3.0)               # Parity: Strength
+        light.GetAngleAttr().Set(0.5)                   # and the full angle
+    UsdLux.DistantLight.Define(stage, "/Plain")         # unauthored: the schema's fallbacks count too
+    to_blender_importer(stage)
+    point = UsdLux.SphereLight(stage.GetPrimAtPath("/Point"))
+    assert point.GetNormalizeAttr().Get() and point.GetIntensityAttr().Get() == pytest.approx(1000 / math.pi)
+    sun = UsdLux.DistantLight(stage.GetPrimAtPath("/Sun"))
+    assert (sun.GetIntensityAttr().Get(), sun.GetAngleAttr().Get()) == pytest.approx((0.75, 0.25))
+    plain = UsdLux.DistantLight(stage.GetPrimAtPath("/Plain"))
+    assert (plain.GetIntensityAttr().Get(), plain.GetAngleAttr().Get()) == pytest.approx((50000 / 4, 0.265))
+    raw = blender_lights(stage_in(1.0))                 # straight from Blender's exporter: already its units
+    to_blender_importer(raw, blender_convention=True)
+    assert UsdLux.DistantLight(raw.GetPrimAtPath("/Sun")).GetIntensityAttr().Get() == 0.75
+
+
+def test_an_ingested_file_is_never_taken_for_the_exporters_again():
+    once, _ = ingest_stage(blender_lights(stage_in(1.0, doc="Blender v5.3.0")), CFG)
+    twice, report = ingest_stage(once, CFG)
+    assert not any("Strength" in item for item in report.lights)
+    assert diff_manifests(build_manifest(once, CFG), build_manifest(twice, CFG)) == []
+
+
 def test_the_rig_carries_the_sun_angle():
     stage = stage_in(0.01, "Y")
     author_rig(stage, LightingRig(sun_angle=0.5))

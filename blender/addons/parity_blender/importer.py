@@ -28,7 +28,7 @@ from pxr import Sdf, Usd, UsdGeom, UsdLux, UsdShade
 
 from parity.cameras import shot_camera
 from parity.gamedata import read_game_data
-from parity.lighting import find_sun, read_rig
+from parity.lighting import exporter_of, find_sun, read_rig, to_blender_importer
 from parity.materials import in_shading_network, read_material
 from parity.rebase import rebased_file
 from parity.schema import SHOT_LAYER_KEY
@@ -88,7 +88,16 @@ def import_usd(path: str, context=None) -> dict:
 
     before_objects = set(bpy.data.objects)
     before_materials = set(bpy.data.materials)
-    with rebased_file(src, path, "Z", rig.blender_mpu(scene), edit=_tag_prims) as (blender_stage, tmp):
+    exporter = exporter_of(src.GetRootLayer())
+    blender_convention = exporter is not None and exporter[0] == "blender" and exporter[1] >= (4, 5)
+
+    captured = {}
+
+    def prepare(copy):
+        _tag_prims(copy)
+        captured["rig"] = read_rig(copy)                  # in Blender's axes, before the light units change
+        to_blender_importer(copy, blender_convention)    # Blender's importer reads its exporter's light units
+    with rebased_file(src, path, "Z", rig.blender_mpu(scene), edit=prepare) as (blender_stage, tmp):
         bpy.ops.wm.usd_import(filepath=tmp, **supported_options(bpy.ops.wm.usd_import, IMPORT_OPTIONS))
     new_objects = [o for o in bpy.data.objects if o not in before_objects]
     by_path = {}
@@ -153,7 +162,7 @@ def import_usd(path: str, context=None) -> dict:
     context.view_layer.update()        # parents' matrix_world, for aiming the sun
     sun_prim = find_sun(src, flagged_only=True)
     if sun_prim is not None:
-        blender_rig = read_rig(blender_stage)          # directions in Blender space
+        blender_rig = captured["rig"]                  # directions in Blender space
         obj = by_path.get(str(sun_prim.GetPath()))
         if obj is not None and obj.type == "LIGHT":
             obj.data.type = "SUN"

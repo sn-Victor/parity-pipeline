@@ -57,6 +57,7 @@ from .materials import (
 )
 from .publish import ensure_st
 from .rebase import RebaseReport, rebase_stage, unwrap
+from .schema import PROVENANCE_KEY
 
 USD_FORMATS = (".usd", ".usda", ".usdc", ".usdz")
 BLENDER_FORMATS = (".fbx", ".glb", ".gltf", ".obj", ".abc", ".stl", ".ply")
@@ -312,6 +313,10 @@ def ingest_stage(src: Usd.Stage, cfg: ProjectConfig | None = None,
     ensure_st(stage)
     if out_dir:              # flattening made texture paths absolute (packed ones are too)
         _relative_assets(stage.GetRootLayer(), out_dir)
+    # in Parity's conventions now: no tool may take it for the exporter's (Blender's sun units, say) again
+    data = stage.GetRootLayer().customLayerData
+    data[PROVENANCE_KEY] = f"parity ingest ({exporter[0] if exporter else 'USD'})"
+    stage.GetRootLayer().customLayerData = data
     if not stage.GetDefaultPrim():
         roots = [p for p in stage.GetPseudoRoot().GetChildren() if p.IsA(UsdGeom.Imageable)]
         if roots:
