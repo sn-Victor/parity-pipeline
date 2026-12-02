@@ -54,8 +54,8 @@ A studio can't give every tool a Parity package, so the contract is also enforce
 What the contract can't express (separate roughness and metallic maps, MaterialX-only materials, another exporter's light units, a glTF camera's lens) is reported as a note, not approximated silently. On the engine side, the importer finishes by reading the level back and diffing it against the manifest, which turns "the file is right" into "the level is right".
 
 ## Next steps
-- Run and harden the Maya and Unreal packages inside the applications (see the README's testing table). The Blender add-on has been run in Blender; the Maya exporter now goes through the same `parity.publish` code, which narrows what remains untested there.
-- Run the level check (`parity_unreal.verify`) inside Unreal and tune it against the USD importer's actor layout. It is written and unit-tested here, but has not run in the engine.
+- Automate the Maya and Unreal runs. Both packages have been run inside Maya 2027 and Unreal Engine 5.8, but by hand; CI still checks them against stubs. A runner with `mayapy` and `UnrealEditor-Cmd` would give them the same automated coverage as the Blender add-on.
+- Tune the level check (`parity_unreal.verify`) against more scenes from the USD importer.
 - Pack separate roughness/metallic maps into an ORM texture on ingest, so those materials also come across exactly.
 - A C++ `FUsdSchemaTranslator` for `game:*`, so Unreal's live USD Stage actor applies game data without a post-import pass.
 - Live sync: watch the USD layers and re-run the importer incrementally on save.
