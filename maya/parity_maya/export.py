@@ -171,8 +171,22 @@ def build_spec(stage, roots, shot, sequence, camera, frame_range, path) -> Publi
     return spec
 
 
+def _drop_rig_sun(stage) -> None:
+    """publish writes the rig's own sun; the light mayaUSD exported for it
+    would be a second sun in Unreal (the Blender exporter does the same)."""
+    sun = rig.find_sun()
+    if not sun:
+        return
+    path = prim_path(cmds.listRelatives(sun, parent=True, fullPath=True)[0])
+    if stage.GetPrimAtPath(path):
+        stage.RemovePrim(path)
+
+
 def _post_process(stage, roots, cfg, shot, sequence, camera, frame_range, path):
-    default = stage.GetDefaultPrim() or stage.GetPrimAtPath(prim_path(roots[0]))
+    _drop_rig_sun(stage)
+    default = stage.GetDefaultPrim()
+    if not default:
+        default = next((stage.GetPrimAtPath(prim_path(r)) for r in roots if stage.GetPrimAtPath(prim_path(r))), None)
     if default:
         stage.SetDefaultPrim(default)
     spec = build_spec(stage, roots, shot, sequence, camera, frame_range, path)

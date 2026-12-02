@@ -1,7 +1,7 @@
 """The shared lighting rig in Maya.
 
 A directional light tagged `paritySun` is the sun. Extra attributes on it hold
-the hemisphere ambient and exposure. Every Parity shader gets these values
+the hemisphere ambient, exposure and the sun's angle (Maya lights have none). Every Parity shader gets these values
 pushed into its rig uniforms, live, via a scriptJob, and the exporter writes
 the same values to USD (parity.lighting), which Unreal reads into
 MPC_ParityLighting and its directional light.
@@ -13,24 +13,53 @@ from maya import cmds
 from parity.schema import LightingRig
 
 SUN_TAG = "paritySun"
+SUN_ANGLE_ATTR = "paritySunAngle"         # degrees, the sun disk's diameter (UsdLux angle)
 _JOBS: list[int] = []
+
+
+def _has(shape: str, attr: str) -> bool:
+    return bool(cmds.attributeQuery(attr, node=shape, exists=True))
+
+
+def ensure_rig_attrs(shape: str) -> None:
+    """The Parity attributes on a directional light shape (missing ones only,
+    so a rig made by an older version gains the new ones)."""
+    if not _has(shape, SUN_TAG):
+        cmds.addAttr(shape, longName=SUN_TAG, attributeType="bool", defaultValue=True)
+    cmds.setAttr(f"{shape}.{SUN_TAG}", True)
+    for attr, default in (("paritySkyColor", (0.35, 0.45, 0.65)), ("parityGroundColor", (0.15, 0.13, 0.12))):
+        if _has(shape, attr):
+            continue
+        cmds.addAttr(shape, longName=attr, usedAsColor=True, attributeType="float3")
+        for c in "RGB":
+            cmds.addAttr(shape, longName=f"{attr}{c}", attributeType="float", parent=attr)
+        cmds.setAttr(f"{shape}.{attr}", *default, type="float3")
+    if not _has(shape, "parityExposure"):
+        cmds.addAttr(shape, longName="parityExposure", attributeType="float", defaultValue=-1.0)
+    if not _has(shape, SUN_ANGLE_ATTR):
+        cmds.addAttr(shape, longName=SUN_ANGLE_ATTR, attributeType="float", defaultValue=LightingRig().sun_angle)
 
 
 def create_rig(name: str = "parity_sun") -> str:
     shape = cmds.directionalLight(name=name, intensity=3.2, rgb=(1.0, 0.96, 0.9))
     xform = cmds.listRelatives(shape, parent=True)[0]
     cmds.setAttr(f"{xform}.rotate", -48.0, 42.0, 0.0)
-    for attr, kind, default in ((SUN_TAG, "bool", True),):
-        cmds.addAttr(shape, longName=attr, attributeType=kind, defaultValue=default)
-    for attr, default in (("paritySkyColor", (0.35, 0.45, 0.65)), ("parityGroundColor", (0.15, 0.13, 0.12))):
-        cmds.addAttr(shape, longName=attr, usedAsColor=True, attributeType="float3")
-        for c in "RGB":
-            cmds.addAttr(shape, longName=f"{attr}{c}", attributeType="float", parent=attr)
-        cmds.setAttr(f"{shape}.{attr}", *default, type="float3")
-    cmds.addAttr(shape, longName="parityExposure", attributeType="float", defaultValue=-1.0)
+    ensure_rig_attrs(shape)
     install_sync()
     sync()
     return shape
+
+
+def adopt_rig(node: str) -> str | None:
+    """Make an existing directional light (a transform or its shape) the rig's
+    sun, e.g. the light mayaUSD imported for a file's sun. Returns the shape."""
+    shapes = [node] if cmds.nodeType(node) == "directionalLight" else         (cmds.listRelatives(node, shapes=True, fullPath=True, type="directionalLight") or [])
+    if not shapes:
+        return None
+    ensure_rig_attrs(shapes[0])
+    install_sync()
+    sync()
+    return shapes[0]
 
 
 def find_sun() -> str | None:
@@ -57,6 +86,8 @@ def read_rig() -> LightingRig:
         rig.sky_color = tuple(cmds.getAttr(f"{shape}.paritySkyColor")[0])
         rig.ground_color = tuple(cmds.getAttr(f"{shape}.parityGroundColor")[0])
         rig.exposure = float(cmds.getAttr(f"{shape}.parityExposure"))
+    if _has(shape, SUN_ANGLE_ATTR):
+        rig.sun_angle = float(cmds.getAttr(f"{shape}.{SUN_ANGLE_ATTR}"))
     return rig
 
 

@@ -112,15 +112,24 @@ def import_usd(path: str) -> dict:
         gamedata.set_game_data([node], **data)
         result["tagged"] += 1
 
-    if find_sun(src, flagged_only=True) is not None:
+    sun_prim = find_sun(src, flagged_only=True)
+    if sun_prim is not None:
         r = read_rig(maya_stage)                      # already in Maya's up axis
-        shape = rig.find_sun() or rig.create_rig()
+        imported = _node(str(sun_prim.GetPath()))     # the light mayaUSD made from the file's sun
+        shape = rig.find_sun()
+        if shape is None and imported:
+            shape = rig.adopt_rig(imported)           # it becomes the rig's sun, not a second one
+        elif imported and imported != cmds.listRelatives(shape, parent=True, fullPath=True)[0]:
+            cmds.delete(imported)                     # the scene has a rig sun already
+        shape = shape or rig.create_rig()
+        rig.ensure_rig_attrs(shape)                   # a rig from an older version lacks the newer attributes
         xform = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
         cmds.setAttr(f"{shape}.color", *r.sun_color, type="double3")
         cmds.setAttr(f"{shape}.intensity", r.sun_intensity)
         cmds.setAttr(f"{shape}.paritySkyColor", *r.sky_color, type="float3")
         cmds.setAttr(f"{shape}.parityGroundColor", *r.ground_color, type="float3")
         cmds.setAttr(f"{shape}.parityExposure", r.exposure)
+        cmds.setAttr(f"{shape}.{rig.SUN_ANGLE_ATTR}", r.sun_angle)
         aim = cmds.angleBetween(euler=True, vector1=(0, 0, 1), vector2=r.sun_direction)
         cmds.xform(xform, rotation=aim, worldSpace=True)
         rig.sync()

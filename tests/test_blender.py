@@ -38,6 +38,7 @@ TESTS = ["blender_export_matches_maya_equivalent", "export_has_no_root_conversio
          "painted_maps_pack_into_orm_through_fbx_obj_and_gltf",
          "materialx_only_blender_export_ingests_to_the_same_unreal_data",
          "blender_stock_usd_lights_reach_unreal_as_the_parity_export",
+         "parity_lights_round_trip_through_blender", "check_cases_round_trip_through_blender",
          "preview_network_updates_values_in_place", "rig_aims_a_parented_sun_in_world_space",
          "viewport_shader_matches_reference_on_gpu", "f12_render_through_color_management_matches_reference"]
 

@@ -281,6 +281,18 @@ def cmd_ingest(args) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_checks(args) -> int:
+    """Cases for checking the pipeline inside Maya and Unreal (parity.checks)."""
+    from .checks import build_checks
+    for case, info in build_checks(args.output, _config(args, args.output)).items():
+        print(f"{case:18} {info['usd']}")
+        print(f"{'':18} {info['report']}")
+    print("Maya:   mayapy maya/tests/run_maya_checks.py --checks", args.output)
+    print("Unreal: UnrealEditor-Cmd <Project>.uproject -ExecutePythonScript=\"unreal/tests/run_unreal_checks.py"
+          f" --checks {args.output}\" -unattended -nosplash")
+    return 0
+
+
 def cmd_sample(args) -> int:
     from .sample import build_sample
     paths = build_sample(args.output)
@@ -371,6 +383,10 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("rules", help="list validation rules")
     p.set_defaults(fn=cmd_rules)
+
+    p = sub.add_parser("checks", help="write the cases the Maya and Unreal check scripts run")
+    p.add_argument("output")
+    p.set_defaults(fn=cmd_checks)
 
     p = sub.add_parser("sample", help="write the sample assets and shots")
     p.add_argument("output")

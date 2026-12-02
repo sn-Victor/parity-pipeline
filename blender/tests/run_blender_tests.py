@@ -579,6 +579,47 @@ def blender_stock_usd_lights_reach_unreal_as_the_parity_export():
 
 
 @test
+def parity_lights_round_trip_through_blender():
+    """A Parity file's lights (radiance, normalize folded; suns in Strength)
+    come back into Blender as the same lights, though Blender's own USD
+    importer reads power / pi and a sun's Strength / 4."""
+    from parity.checks import compare
+    build_light_scene()
+    ref = os.path.join(OUT, "lights_roundtrip_ref.usda")
+    export.export_usd(ref, selection=False, config=CFG, report_html=False)
+    reset_scene()
+    importer.import_usd(ref)
+    point = bpy.data.objects["Point"].data
+    assert abs(point.energy - 1000.0) < 0.5, f"point light came back at {point.energy} W"
+    assert abs(bpy.data.objects["Fill"].data.energy - 1.5) < 1e-4, bpy.data.objects["Fill"].data.energy
+    again = os.path.join(OUT, "lights_roundtrip_again.usda")
+    export.export_usd(again, selection=False, config=CFG, report_html=False)
+    diffs = compare(build_manifest(Usd.Stage.Open(ref), CFG), build_manifest(Usd.Stage.Open(again), CFG))
+    assert not diffs, "; ".join(diffs[:25])
+    return "point, spot, area, fill sun and rig: the same lights after Parity USD -> Blender -> Parity USD"
+
+
+@test
+def check_cases_round_trip_through_blender():
+    """The cases the Maya and Unreal check scripts run (parity checks), run in
+    Blender: import each with the Parity importer, export it, compare."""
+    from parity.checks import build_checks, compare
+    cases = build_checks(os.path.join(OUT, "checks"), CFG)
+    done = []
+    for name, case in cases.items():
+        reset_scene()
+        importer.import_usd(case["usd"])
+        out = os.path.join(OUT, "checks_blender", f"{name}.usda")
+        export.export_usd(out, selection=False, config=CFG, report_html=False)
+        with open(case["manifest"], encoding="utf-8") as f:
+            want = json.load(f)
+        diffs = compare(want, build_manifest(Usd.Stage.Open(out), CFG))
+        assert not diffs, f"{name}: " + "; ".join(diffs[:25])
+        done.append(name)
+    return f"{len(done)} cases identical through Blender: {', '.join(done)}"
+
+
+@test
 def preview_network_updates_values_in_place():
     """Dragging a slider must not rebuild the EEVEE/Cycles node tree (EEVEE
     would recompile the shader on every tick); a new texture slot does."""

@@ -18,12 +18,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:          # Maya's or Unreal's Python without NumPy: materials still read, packing doesn't
+    np = None
 
 from .png import write_png
 
 # Rec. 709 luminance weights: what Blender uses when a colour output feeds a float input
-LUMA = np.array((0.2126, 0.7152, 0.0722), np.float32)
+LUMA = (0.2126, 0.7152, 0.0722)
 CHANNELS = ("r", "g", "b", "a")
 Reader = Callable[[Any], "tuple[np.ndarray, int]"]
 
@@ -120,7 +123,7 @@ def channel_values(pixels: np.ndarray, source: ChannelSource) -> np.ndarray:
     px = rgba(pixels)
     rgb = srgb_to_linear(px[:, :, :3]) if source.srgb else px[:, :, :3]     # alpha is always linear
     if source.channel == "luminance":
-        return rgb @ LUMA
+        return rgb @ np.array(LUMA, np.float32)
     if source.channel == "average":
         return rgb.mean(axis=2)
     if source.channel == "a":
@@ -146,6 +149,8 @@ def resize(values: np.ndarray, height: int, width: int) -> np.ndarray:
 
 def load_sources(sources: Sequence[ChannelSource], read: Reader = read_image) -> dict:
     """image -> (pixels, bits) for every textured source, each read once."""
+    if np is None:
+        raise ImageReadError("packing textures needs NumPy")
     loaded: dict = {}
     for s in sources:
         if not s.constant and s.image not in loaded:

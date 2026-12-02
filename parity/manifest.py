@@ -35,7 +35,7 @@ from .convert import convert_direction, convert_point, rotator_to_axes, usd_matr
 from .gamedata import canonical, read_game_data
 from .lighting import find_sun, light_values, read_rig
 from .materials import binding_targets, bound_material, in_shading_network, master_path, read_material
-from .schema import SHOT_LAYER_KEY, TEXTURE_INPUTS
+from .schema import SHOT_LAYER_KEY, SKY_COLOR_ATTR, SUN_ATTR, TEXTURE_INPUTS
 
 MANIFEST_VERSION = 1
 
@@ -124,6 +124,9 @@ def build_manifest(stage: Usd.Stage, config: ProjectConfig | None = None, includ
         if prim.HasAPI(UsdLux.LightAPI):
             entry["light"] = {k: (_rv(v) if isinstance(v, list) else _r(v) if isinstance(v, float) else v)
                               for k, v in sorted(light_values(prim, time, mpu).items())}
+            sky = prim.GetAttribute(SKY_COLOR_ATTR)
+            if prim.GetAttribute(SUN_ATTR).Get() or (prim.IsA(UsdLux.DomeLight) and sky and sky.HasAuthoredValue()):
+                entry["light"]["rig"] = True       # the rig's sun or sky: Parity exporters author it in one place
         if prim.IsA(UsdGeom.Mesh):
             bound = [(t, bound_material(t)) for t in binding_targets(prim)]
             entry["mesh"] = _mesh_entry(prim, up, mpu, time, bound)
