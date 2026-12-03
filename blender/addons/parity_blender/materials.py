@@ -155,6 +155,23 @@ def _upstream_image(socket, depth: int = 6):
     return None, None
 
 
+def _vertex_colours(socket, depth: int = 4) -> str | None:
+    """The colour attribute feeding a socket (a Color Attribute or Attribute
+    node, through mixes), if one does."""
+    if socket is None or depth <= 0 or not socket.is_linked:
+        return None
+    node = socket.links[0].from_node
+    if node.type == "VERTEX_COLOR":
+        return node.layer_name or "the active colour attribute"
+    if node.type == "ATTRIBUTE" and getattr(node, "attribute_type", "GEOMETRY") == "GEOMETRY":
+        return node.attribute_name or "an attribute"
+    for inp in node.inputs:
+        found = _vertex_colours(inp, depth - 1) if inp.is_linked else None
+        if found:
+            return found
+    return None
+
+
 def _principled_textures(bsdf) -> dict:
     """Contract colour/normal texture slot -> the Image Texture node feeding
     the Principled BSDF there (ORM: see orm_image)."""
@@ -329,6 +346,10 @@ def from_principled(mat, texture_root: str | None = None, textures: bool = True)
 
     base = inp["Base Color"]
     values["baseColor"] = tuple(float(c) for c in base.default_value[:3]) if not base.is_linked else (1.0, 1.0, 1.0)
+    colours = _vertex_colours(base) if "baseColorTexture" not in tex else None
+    if colours:
+        print(f"[Parity] {mat.name}: the base colour comes from vertex colours ({colours}), which the contract "
+              "doesn't multiply in: Unreal gets a white base colour, and the mesh keeps the colours")
     if "baseColorTexture" in tex:
         texture("baseColorTexture")
         tiling = _tiling(tex["baseColorTexture"])

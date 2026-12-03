@@ -6,7 +6,7 @@
 
 Steps
   1. mayaUSDExport with game-friendly options (no subdiv scheme, UVs as 'st',
-     skeletons and skin, namespaces stripped, cm, Y-up)
+     colour sets, skeletons and skin, namespaces stripped, cm, Y-up)
   2. describe the scene (build_spec) and hand it to parity.publish, the same
      post-process the Blender exporter uses:
        Parity materials -> contract + preview networks, bound per mesh
@@ -97,7 +97,7 @@ def export_usd(path: str, selection: bool = True, shot: str | None = None, seque
 
     flags = dict(
         selection=True, exportUVs=True, exportSkels="auto", exportSkin="auto", exportBlendShapes=True,
-        exportColorSets=False, exportDisplayColor=False, defaultMeshScheme="none", shadingMode="none",
+        exportColorSets=True, exportDisplayColor=False, defaultMeshScheme="none", shadingMode="none",
         stripNamespaces=True, mergeTransformAndShape=True, exportInstances=True, staticSingleSample=True,
         defaultUSDFormat="usda", defaultPrim=prim_path(roots[0]).name, unit="cm", upAxis="y",
     )

@@ -58,7 +58,7 @@ EXPORT_OPTIONS = dict(
     export_animation=True, export_uvmaps=True, rename_uvmaps=True, export_normals=True,
     export_materials=True, generate_preview_surface=False, generate_materialx_network=False,
     export_textures=False, export_textures_mode="KEEP", relative_paths=True,
-    export_subdivision="TESSELLATE", evaluation_mode="VIEWPORT", export_mesh_colors=False,
+    export_subdivision="TESSELLATE", evaluation_mode="VIEWPORT", export_mesh_colors=True,
     export_armatures=True, only_deform_bones=True, export_shapekeys=True, use_instancing=False,
     convert_orientation=False, convert_scene_units="METERS", xform_op_mode="MAT", merge_parent_xform=True,
     root_prim_path="", export_custom_properties=True, author_blender_name=True, convert_world_material=False,

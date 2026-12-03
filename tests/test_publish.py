@@ -3,14 +3,15 @@
 import json
 
 import pytest
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, Vt
 
 from parity.cli import main
 from parity.config import ProjectConfig
 from parity.gamedata import canonical, read_game_data
 from parity.manifest import build_manifest, diff_manifests
 from parity.materials import ParityMaterial, bound_material, read_material
-from parity.publish import PublishSpec, material_prim_name, post_process, retype_merged_prims
+from parity.publish import (PublishSpec, ensure_display_color, material_prim_name, post_process,
+                            retype_merged_prims)
 from parity.rebase import Rebase
 from parity.schema import LightingRig
 from parity.validate import validate
@@ -141,6 +142,37 @@ def test_xforms_holding_a_mesh_light_or_camera_get_their_type_back():
     assert {p: stage.GetPrimAtPath(p).GetTypeName() for p in cases} == {p: t for p, (t, _) in cases.items()}
     assert stage.GetPrimAtPath("/Group/Box").IsA(UsdGeom.Mesh)
     assert len(changed) == 12 and "/Cam: Xform -> Camera" in changed
+
+
+def test_vertex_colours_go_where_unreal_reads_them():
+    """Exporters name the primvar after the colour set; Unreal's USD importer
+    reads displayColor (and displayOpacity) into the mesh's vertex colours."""
+    stage = Usd.Stage.CreateInMemory()
+
+    def triangle(path):
+        mesh = UsdGeom.Mesh.Define(stage, path)
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        return UsdGeom.PrimvarsAPI(mesh)
+    painted = triangle("/Painted")              # Blender: RGBA per face corner
+    painted.CreatePrimvar("Color", Sdf.ValueTypeNames.Color4fArray, UsdGeom.Tokens.faceVarying).Set(
+        [(1, 0, 0, 1), (0, 1, 0, 0.5), (0, 0, 1, 1)])
+    opaque = triangle("/Opaque")                # Maya: an indexed RGB colour set
+    rgb = opaque.CreatePrimvar("colorSet1", Sdf.ValueTypeNames.Color3fArray, UsdGeom.Tokens.vertex)
+    rgb.Set([(1, 1, 0), (0, 1, 1)])
+    rgb.SetIndices(Vt.IntArray([0, 1, 0]))
+    triangle("/Plain")
+    assert ensure_display_color(stage) == ["/Painted", "/Opaque"]
+    color = painted.GetPrimvar("displayColor")
+    assert color.GetInterpolation() == UsdGeom.Tokens.faceVarying
+    assert [tuple(c) for c in color.Get()] == [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    assert list(painted.GetPrimvar("displayOpacity").Get()) == [1.0, 0.5, 1.0] and not painted.HasPrimvar("Color")
+    assert list(opaque.GetPrimvar("displayColor").GetIndices()) == [0, 1, 0]
+    assert not opaque.GetPrimvar("displayOpacity").HasAuthoredValue()
+    meshes = {p: a["mesh"] for p, a in build_manifest(stage)["actors"].items()}
+    assert meshes["/Painted"]["vertexColors"] and meshes["/Opaque"]["vertexColors"]
+    assert "vertexColors" not in meshes["/Plain"]
 
 
 def test_an_exporter_that_knows_the_types_retypes_only_what_holds_data():

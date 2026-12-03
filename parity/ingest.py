@@ -55,7 +55,7 @@ from .materials import (
     read_material,
     unreadable_network,
 )
-from .publish import ensure_st, retype_merged_prims
+from .publish import ensure_display_color, ensure_st, retype_merged_prims
 from .rebase import RebaseReport, rebase_stage, unwrap
 from .schema import PROVENANCE_KEY
 
@@ -322,6 +322,7 @@ def ingest_stage(src: Usd.Stage, cfg: ProjectConfig | None = None,
     _contract_materials(stage, report, out_dir)
     _game_data(stage, report)
     ensure_st(stage)
+    ensure_display_color(stage)
     if out_dir:              # flattening made texture paths absolute (packed ones are too)
         _relative_assets(stage.GetRootLayer(), out_dir)
     # in Parity's conventions now: no tool may take it for the exporter's (Blender's sun units, say) again

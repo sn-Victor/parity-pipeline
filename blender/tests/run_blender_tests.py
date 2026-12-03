@@ -659,6 +659,29 @@ def animated_objects_reach_unreal_as_what_they_are():
 
 
 @test
+def vertex_colours_reach_unreal_on_the_mesh():
+    """A mesh's colour attribute is exported where Unreal's USD importer reads
+    vertex colours: displayColor, with the alpha in displayOpacity."""
+    reset_scene()
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
+    cube = bpy.context.object
+    cube.name = cube.data.name = "Painted"
+    layer = cube.data.color_attributes.new("Wear", "BYTE_COLOR", "CORNER")
+    for i, corner in enumerate(layer.data):
+        corner.color = (float(i % 2), 0.5, float(1 - i % 2), 1.0 if i % 3 else 0.25)
+    materials.create_material("MI_Painted", [cube], baseColor=(0.8, 0.8, 0.8))
+    path = os.path.join(OUT, "vertex_colours.usda")
+    export.export_usd(path, selection=False, config=CFG, report_html=False)
+    stage = Usd.Stage.Open(path)
+    api = UsdGeom.PrimvarsAPI(stage.GetPrimAtPath("/Painted"))
+    colours, opacity = api.GetPrimvar("displayColor").Get(), api.GetPrimvar("displayOpacity").Get()
+    assert len(colours) == 24 and not api.HasPrimvar("Wear"), (len(colours), [p.GetName() for p in api.GetPrimvars()])
+    assert abs(colours[1][0] - 1.0) < 0.01 and abs(colours[0][2] - 1.0) < 0.01 and abs(min(opacity) - 0.25) < 0.01
+    assert build_manifest(stage, CFG)["actors"]["/Painted"]["mesh"]["vertexColors"]
+    return "a colour attribute (RGBA, per face corner) exports as displayColor + displayOpacity"
+
+
+@test
 def check_cases_round_trip_through_blender():
     """The cases the Maya and Unreal check scripts run (parity checks), run in
     Blender: import each with the Parity importer, export it, compare."""

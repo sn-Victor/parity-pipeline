@@ -4,7 +4,8 @@ A manifest is the import result expressed as plain data, in Unreal's own units
 and axes (centimetres, Z-up, left-handed, Rotators in degrees):
 
   actors     every transformable prim: Unreal transform, game data, for
-             meshes the asset size in cm, triangle count and material slots,
+             meshes the asset size in cm, triangle count, material slots
+             and whether it carries vertex colours,
              for lights what the light gets (intensity in one form whatever
              the exporter wrote, colour, size in cm, cone)
   materials  every bound Parity material: resolved contract values and the
@@ -81,6 +82,9 @@ def _mesh_entry(prim: Usd.Prim, up: str, mpu: float, time, bound: list) -> dict:
         mat = bound[0][1]
         slots[mat.GetPrim().GetName() if mat else ""] = entry["triangles"]
     entry["materials"] = {k: slots[k] for k in sorted(slots)}
+    colors = UsdGeom.PrimvarsAPI(prim).GetPrimvar("displayColor")
+    if colors and colors.HasAuthoredValue() and colors.GetInterpolation() != UsdGeom.Tokens.constant:
+        entry["vertexColors"] = True            # Unreal's importer puts them on the mesh
     return entry
 
 

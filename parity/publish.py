@@ -8,7 +8,8 @@ contract they produce is identical by construction; the DCC packages only
 translate their scene into plain data.
 
   1. units and axes: bake to the project convention if the export differs
-     (parity.rebase), then author fps and frame range; UVs as 'st'
+     (parity.rebase), then author fps and frame range; UVs as 'st', vertex
+     colours as displayColor
   2. Parity materials under <defaultPrim>/Materials, bound per mesh or per
      GeomSubset (multi-material meshes keep their slots)
   3. game data in canonical form (parity.gamedata.canonical)
@@ -20,7 +21,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
-from pxr import Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade
+import numpy as np
+from pxr import Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade, Vt
 
 from .config import ProjectConfig
 from .gamedata import canonical, write_game_data
@@ -171,6 +173,46 @@ def ensure_st(stage: Usd.Stage) -> None:
         pv_api.RemovePrimvar(src.GetBaseName())
 
 
+_COLOR_ARRAYS = (Sdf.ValueTypeNames.Color3fArray, Sdf.ValueTypeNames.Color4fArray)
+
+
+def ensure_display_color(stage: Usd.Stage) -> list[str]:
+    """Give a mesh's vertex colours to displayColor, and their alpha to
+    displayOpacity when it isn't all 1: the primvars Unreal's USD importer
+    reads into the mesh's vertex colours. Exporters write them under the
+    colour set's name (Blender's colour attribute, Maya's colour set); a
+    mesh with several gives its first. Returns the meshes changed."""
+    changed = []
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdGeom.Mesh):
+            continue
+        api = UsdGeom.PrimvarsAPI(prim)
+        display = api.GetPrimvar("displayColor")
+        if display and display.HasAuthoredValue() and display.GetInterpolation() != UsdGeom.Tokens.constant:
+            continue                          # vertex colours already where Unreal reads them
+        colors = [p for p in api.GetPrimvarsWithValues() if p.GetTypeName() in _COLOR_ARRAYS
+                  and p.GetPrimvarName() != "displayColor" and p.GetInterpolation() != UsdGeom.Tokens.constant]
+        if not colors:
+            continue
+        src = colors[0]
+        values = np.asarray(src.Get(), dtype=np.float32)
+        interpolation = src.GetInterpolation()
+        dst = api.CreatePrimvar("displayColor", Sdf.ValueTypeNames.Color3fArray, interpolation)
+        dst.Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(values[:, :3])))
+        alpha = values[:, 3] if values.shape[1] == 4 else None
+        opacity = api.CreatePrimvar("displayOpacity", Sdf.ValueTypeNames.FloatArray, interpolation) \
+            if alpha is not None and (alpha < 1.0).any() else None
+        if opacity is not None:
+            opacity.Set(Vt.FloatArray.FromNumpy(np.ascontiguousarray(alpha)))
+        if src.IsIndexed():
+            for primvar in (dst, opacity):
+                if primvar is not None:
+                    primvar.SetIndices(src.GetIndices())
+        api.RemovePrimvar(src.GetBaseName())
+        changed.append(str(prim.GetPath()))
+    return changed
+
+
 def is_static_group(prim: Usd.Prim) -> bool:
     """An untransformed Xform/Scope: children authored under it keep their world values."""
     if prim.GetTypeName() not in ("Xform", "Scope", ""):
@@ -198,6 +240,7 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
         stage.SetStartTimeCode(spec.frame_range[0])
         stage.SetEndTimeCode(spec.frame_range[1])
     ensure_st(stage)
+    ensure_display_color(stage)
 
     default = stage.GetDefaultPrim()
     if not default:
@@ -276,4 +319,4 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
 
 
 __all__ = ["PublishSpec", "PublishResult", "post_process", "material_prim_name", "is_static_group", "ensure_st",
-           "retype_merged_prims", "PROVENANCE_KEY"]
+           "ensure_display_color", "retype_merged_prims", "PROVENANCE_KEY"]
