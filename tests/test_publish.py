@@ -3,14 +3,14 @@
 import json
 
 import pytest
-from pxr import Gf, Usd, UsdGeom, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade
 
 from parity.cli import main
 from parity.config import ProjectConfig
 from parity.gamedata import canonical, read_game_data
 from parity.manifest import build_manifest, diff_manifests
 from parity.materials import ParityMaterial, bound_material, read_material
-from parity.publish import PublishSpec, material_prim_name, post_process
+from parity.publish import PublishSpec, material_prim_name, post_process, retype_merged_prims
 from parity.rebase import Rebase
 from parity.schema import LightingRig
 from parity.validate import validate
@@ -103,6 +103,57 @@ def test_material_prim_names():
     assert material_prim_name("MI Metal") == "MI_Metal"
     assert material_prim_name("Material.001") == "Material_001"
     assert material_prim_name("1stCoat") == "M_1stCoat"
+
+
+def test_xforms_holding_a_mesh_light_or_camera_get_their_type_back():
+    """What Blender's exporter writes for every animated object
+    (merge_parent_xform): a prim typed Xform that holds the data."""
+    stage = Usd.Stage.CreateInMemory()
+    F, B, T, A, E = (Sdf.ValueTypeNames.Float, Sdf.ValueTypeNames.Bool, Sdf.ValueTypeNames.Token,
+                     Sdf.ValueTypeNames.Asset, Sdf.ValueTypeNames.Float3Array)
+    box, flat = (E, [(-0.1, -0.1, -0.1), (0.1, 0.1, 0.1)]), (E, [(-0.5, -0.5, 0), (0.5, 0.5, 0)])
+    lit = {"inputs:intensity": (F, 1.0)}
+    cases = {
+        "/Point": ("SphereLight", {**lit, "inputs:radius": (F, 0.1), "treatAsPoint": (B, True)}),
+        "/Spot": ("SphereLight", {**lit, "inputs:radius": (F, 0.1)}),               # ShapingAPI, below
+        "/Bulb": ("SphereLight", {**lit, "inputs:radius": (F, 0.1), "extent": box}),
+        "/Disk": ("DiskLight", {**lit, "inputs:radius": (F, 0.5), "extent": flat}),
+        "/Area": ("RectLight", {**lit, "inputs:width": (F, 1.0), "inputs:height": (F, 2.0)}),
+        "/Panel": ("RectLight", {**lit, "extent": flat}),            # 1 x 1: width and height left at defaults
+        "/Sun": ("DistantLight", {**lit, "inputs:angle": (F, 0.5)}),
+        "/Moon": ("DistantLight", lit),                               # its angle at the default too
+        "/Sky": ("DomeLight", {**lit, "inputs:texture:file": (A, Sdf.AssetPath("sky.hdr"))}),
+        "/Tube": ("CylinderLight", {**lit, "inputs:length": (F, 1.0), "inputs:radius": (F, 0.1)}),
+        "/Cam": ("Camera", {"focalLength": (F, 35.0), "projection": (T, "perspective")}),
+        "/Group": ("Xform", {}),
+    }
+    for path, (_, attrs) in cases.items():
+        prim = UsdGeom.Xform.Define(stage, path).GetPrim()
+        for name, (kind, value) in attrs.items():
+            prim.CreateAttribute(name, kind).Set(value)
+    UsdLux.ShapingAPI.Apply(stage.GetPrimAtPath("/Spot"))
+    box = UsdGeom.Mesh.Define(stage, "/Group/Box")
+    box.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+    box.CreateFaceVertexCountsAttr([3])
+    box.CreateFaceVertexIndicesAttr([0, 1, 2])
+    box.GetPrim().SetTypeName("Xform")
+    changed = retype_merged_prims(stage)
+    assert {p: stage.GetPrimAtPath(p).GetTypeName() for p in cases} == {p: t for p, (t, _) in cases.items()}
+    assert stage.GetPrimAtPath("/Group/Box").IsA(UsdGeom.Mesh)
+    assert len(changed) == 12 and "/Cam: Xform -> Camera" in changed
+
+
+def test_an_exporter_that_knows_the_types_retypes_only_what_holds_data():
+    """A DCC exporter passes each object's type. An object with children
+    keeps an Xform and its data on a child, so that Xform stays one."""
+    stage = Usd.Stage.CreateInMemory()
+    merged = UsdGeom.Xform.Define(stage, "/Lamp").GetPrim()
+    merged.CreateAttribute("inputs:intensity", Sdf.ValueTypeNames.Float).Set(5.0)      # a 1 x 1 area light
+    parent = UsdGeom.Xform.Define(stage, "/Crate")
+    UsdGeom.Mesh.Define(stage, "/Crate/Crate_mesh").CreatePointsAttr([(0, 0, 0)])
+    changed = retype_merged_prims(stage, {"/Lamp": "RectLight", "/Crate": "Mesh"})
+    assert changed == ["/Lamp: Xform -> RectLight"]
+    assert parent.GetPrim().GetTypeName() == "Xform"
 
 
 def test_manifest_catches_a_root_conversion_transform():

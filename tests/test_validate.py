@@ -131,3 +131,36 @@ def test_layer_offset_retimes_asset_animation(sample_dir):
     rot = stage.GetPrimAtPath("/World/Set/Banner_01/Rig/Sway").GetAttribute("rotations")
     samples = rot.GetTimeSamples()
     assert samples[0] == 1001 and samples[-1] == 1048
+
+
+def _triangle(stage, path):
+    m = UsdGeom.Mesh.Define(stage, path)
+    m.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+    m.CreateFaceVertexCountsAttr([3])
+    m.CreateFaceVertexIndicesAttr([0, 1, 2])
+    return m
+
+
+def test_missing_uvs_fail_only_a_textured_mesh():
+    """A model without UVs looks the same in Unreal unless its material reads
+    a texture, so only that stops the import."""
+    from parity.materials import ParityMaterial, author_material, bind
+    stage = Usd.Stage.CreateInMemory()
+    for name, values in (("Plain", {"baseColor": (0.5, 0.5, 0.5)}),
+                         ("Painted", {"baseColorTexture": "albedo.png"})):
+        mesh = _triangle(stage, f"/{name}")
+        bind(mesh.GetPrim(), author_material(stage, f"/Materials/MI_{name}", ParityMaterial(f"MI_{name}", values)))
+    g001 = {i.path: i.severity for i in validate(stage).issues if i.rule == "G001"}
+    assert g001 == {"/Plain": Severity.WARNING, "/Painted": Severity.ERROR}
+
+
+def test_cameras_in_a_model_warn_but_a_shot_needs_its_camera():
+    stage = Usd.Stage.CreateInMemory()
+    for name in ("CamA", "CamB"):
+        UsdGeom.Camera.Define(stage, f"/{name}")
+
+    def c001():
+        return [i.severity for i in validate(stage).issues if i.rule == "C001"]
+    assert c001() == [Severity.WARNING]
+    stage.GetRootLayer().customLayerData = {"parity": {"shot": "sh010"}}
+    assert c001() == [Severity.ERROR]

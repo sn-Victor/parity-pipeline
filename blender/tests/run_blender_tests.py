@@ -599,6 +599,65 @@ def parity_lights_round_trip_through_blender():
     return "point, spot, area, fill sun and rig: the same lights after Parity USD -> Blender -> Parity USD"
 
 
+def build_animated_scene(animated: bool):
+    """A mesh with a Parity material, point, spot, area and sun lights and a
+    camera. animated: each one also moves, from where the still scene has it
+    at frame 1."""
+    scene = reset_scene()
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
+    door = bpy.context.object
+    door.name = door.data.name = "Door"
+    door.location = (1, 2, 0.5)
+    materials.create_material("MI_Door", [door], baseColor=(0.4, 0.3, 0.2), roughness=0.6)
+    objects = [door]
+    for name, kind, energy, props in (("Bulb", "POINT", 100.0, {"shadow_soft_size": 0.1}),
+                                      ("Spot", "SPOT", 200.0, {"spot_size": math.radians(40)}),
+                                      ("Panel", "AREA", 50.0, {"size": 1.0}),
+                                      ("Moon", "SUN", 2.0, {"angle": math.radians(1)})):
+        data = bpy.data.lights.new(name, kind)
+        data.energy = energy
+        for key, value in props.items():
+            setattr(data, key, value)
+        obj = bpy.data.objects.new(name, data)
+        scene.collection.objects.link(obj)
+        obj.location, obj.rotation_euler = (len(objects), -2, 3), (math.radians(30), 0, math.radians(20))
+        objects.append(obj)
+    cam = bpy.data.objects.new("Cam", bpy.data.cameras.new("Cam"))
+    scene.collection.objects.link(cam)
+    cam.location, cam.rotation_euler = (0, -8, 2), (math.radians(80), 0, 0)
+    objects.append(cam)
+    if animated:
+        for obj in objects:
+            obj.keyframe_insert("location", frame=1)
+            obj.location.x += 1.5
+            obj.keyframe_insert("location", frame=10)
+    scene.frame_set(1)
+    return scene
+
+
+@test
+def animated_objects_reach_unreal_as_what_they_are():
+    """Blender's exporter writes every animated object as an Xform holding its
+    data (merge_parent_xform), which Unreal imports as an empty actor. The
+    export gives each one its type back: at frame 1 the animated scene gives
+    Unreal what the same scene standing still gives it."""
+    build_animated_scene(False)
+    still = os.path.join(OUT, "animated_still.usda")
+    export.export_usd(still, selection=False, config=CFG, report_html=False)
+    build_animated_scene(True)
+    moving = os.path.join(OUT, "animated.usda")
+    export.export_usd(moving, selection=False, config=CFG, report_html=False)
+    stage = Usd.Stage.Open(moving)
+    names = ("Door", "Bulb", "Spot", "Panel", "Moon", "Cam")
+    types = {p.GetName(): p.GetTypeName() for p in stage.Traverse() if p.GetName() in names}
+    assert types == {"Door": "Mesh", "Bulb": "SphereLight", "Spot": "SphereLight", "Panel": "RectLight",
+                     "Moon": "DistantLight", "Cam": "Camera"}, types
+    assert UsdGeom.Xformable(stage.GetPrimAtPath("/Door")).TransformMightBeTimeVarying()
+    assert_match(build_manifest(Usd.Stage.Open(still), CFG, include_shot=False),
+                 build_manifest(stage, CFG, include_shot=False), "animated")
+    return "an animated mesh (material included), point, spot, area and sun lights and a camera keep their types"
+
+
 @test
 def check_cases_round_trip_through_blender():
     """The cases the Maya and Unreal check scripts run (parity checks), run in

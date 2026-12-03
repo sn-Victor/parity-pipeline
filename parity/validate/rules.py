@@ -23,7 +23,8 @@ from .. import gamedata
 from ..cameras import find_cameras, lens_at, shot_camera
 from ..materials import binding_targets, bound_material, read_material
 from ..materials import find_contract_shader
-from ..schema import GAME_ATTRS_BY_NAME, GAME_BP_NS, MATERIAL_INPUTS_BY_NAME, SUN_ATTR, TOKEN_CHOICES
+from ..schema import (GAME_ATTRS_BY_NAME, GAME_BP_NS, MATERIAL_INPUTS_BY_NAME, SHOT_LAYER_KEY, SUN_ATTR,
+                      TEXTURE_INPUTS, TOKEN_CHOICES)
 from ..rebase import rebase_stage, root_conversion, unwrap
 from .engine import Context, Severity, rule
 
@@ -187,7 +188,22 @@ def name_length(ctx: Context):
 
 
 # ============================================================================ G
-@rule("G001", "geometry", E, "Meshes have a 'st' UV set")
+def _samples_textures(mesh: Usd.Prim) -> bool:
+    """Whether a material bound to the mesh (or one of its subsets) reads a texture."""
+    for target in binding_targets(mesh):
+        mat = bound_material(target)
+        if mat is None:
+            continue
+        pm = read_material(mat)
+        if pm is not None:
+            if any(pm.get(k) for k in TEXTURE_INPUTS):
+                return True
+        elif any(p.HasAttribute("inputs:file") for p in Usd.PrimRange(mat.GetPrim())):
+            return True                                  # a network Parity doesn't read: assume it needs UVs
+    return False
+
+
+@rule("G001", "geometry", E, "Textured meshes have a 'st' UV set")
 def uvs(ctx: Context):
     for p in ctx.prims_of(UsdGeom.Mesh):
         pv = UsdGeom.PrimvarsAPI(p)
@@ -198,7 +214,12 @@ def uvs(ctx: Context):
                if x.GetTypeName() in (Sdf.ValueTypeNames.TexCoord2fArray, Sdf.ValueTypeNames.Float2Array)]
         hint = (f" Found {alt}: rename the main set to 'st' (mayaUSD does this for map1; Blender's exporter "
                 f"with rename_uvmaps, which parity_blender enables)." if alt else "")
-        yield ctx.issue("G001", p.GetPath(), "No 'st' UVs: textures and lightmaps won't work in Unreal." + hint)
+        if _samples_textures(p):
+            yield ctx.issue("G001", p.GetPath(), "No 'st' UVs, but its material reads textures: they can't be "
+                            "mapped in Unreal." + hint)
+        else:            # it looks the same without UVs; only lightmap baking needs them (Lumen doesn't)
+            yield ctx.issue("G001", p.GetPath(), "No 'st' UVs. Its material has no textures, so it looks the same "
+                            "in Unreal, but baked lightmaps need UVs." + hint, severity=W)
 
 
 @rule("G002", "geometry", W, "Meshes carry normals (hard edges survive)")
@@ -468,8 +489,12 @@ def has_shot_camera(ctx: Context):
     cams = find_cameras(ctx.stage)
     if not cams or shot_camera(ctx.stage):
         return
-    yield ctx.issue("C001", "/", f"{len(cams)} cameras and none marked as the shot camera. Set "
-                    "parity:shotCamera = true on one, or customLayerData parity.camera.")
+    if SHOT_LAYER_KEY in ctx.stage.GetRootLayer().customLayerData:
+        yield ctx.issue("C001", "/", f"{len(cams)} cameras and none marked as the shot camera. Set "
+                        "parity:shotCamera = true on one, or customLayerData parity.camera.")
+    else:                # a model that has cameras isn't a shot: they import as cameras, just no Level Sequence
+        yield ctx.issue("C001", "/", f"{len(cams)} cameras and none marked as the shot camera, so no Level Sequence "
+                        "is built. For a shot, set parity:shotCamera = true on one.", severity=W)
 
 
 @rule("C002", "camera", E, "Camera lenses are valid for a Cine Camera")

@@ -55,7 +55,7 @@ from .materials import (
     read_material,
     unreadable_network,
 )
-from .publish import ensure_st
+from .publish import ensure_st, retype_merged_prims
 from .rebase import RebaseReport, rebase_stage, unwrap
 from .schema import PROVENANCE_KEY
 
@@ -67,6 +67,7 @@ _DCC_GAME_PREFIXES = ("game_", "userProperties:game_", "userProperties:game:")
 @dataclass
 class IngestReport:
     source: str
+    retyped: list[str] = field(default_factory=list)        # data written on a plain Xform, given its type
     merged: list[str] = field(default_factory=list)         # transform + shape pairs made one prim
     unwrapped: list[str] = field(default_factory=list)      # wrapper prims baked into the data
     dissolved: list[str] = field(default_factory=list)      # exporter-generated roots removed
@@ -85,7 +86,8 @@ class IngestReport:
         parts += self.lights
         for items, what in ((self.renamed, "renamed"), (self.dissolved, "generated root(s) dissolved"),
                             (self.unwrapped, "root conversion transform(s) baked"),
-                            (self.merged, "transform+shape pair(s) merged")):
+                            (self.merged, "transform+shape pair(s) merged"),
+                            (self.retyped, "Xform(s) holding mesh/light/camera data retyped")):
             if items:
                 parts.insert(0, f"{len(items)} {what}")
         if self.rebase is not None:
@@ -192,9 +194,14 @@ def _dissolve_generated_roots(stage: Usd.Stage, report: IngestReport) -> None:
         report.dissolved.append(str(root_path))
 
 
-def _fix_names(stage: Usd.Stage, pattern: str, report: IngestReport) -> None:
+def fix_names(stage: Usd.Stage, pattern: str) -> list[str]:
+    """Rename the prims whose names the project's rule (pattern) rejects,
+    keeping relationships, connections and the default prim pointing at
+    them. Returns "old -> new" for each."""
     rx = re.compile(pattern)
     layer = stage.GetRootLayer()
+    default = stage.GetDefaultPrim().GetPath() if stage.GetDefaultPrim() else None
+    renamed = []
     bad = sorted((p.GetPath() for p in stage.Traverse() if not rx.match(p.GetName())),
                  key=lambda path: -path.pathElementCount)              # children before parents
     for path in bad:
@@ -207,7 +214,10 @@ def _fix_names(stage: Usd.Stage, pattern: str, report: IngestReport) -> None:
             n += 1
             name = f"{base}_{n}" if rx.match(f"{base}_{n}") else f"P_{base}_{n}"
         if _move(layer, path, path.GetParentPath(), name) is not None:
-            report.renamed.append(f"{path} -> {name}")
+            renamed.append(f"{path} -> {name}")
+            if path == default:
+                layer.defaultPrim = name
+    return renamed
 
 
 def _relative_assets(layer: Sdf.Layer, out_dir: str) -> None:
@@ -296,13 +306,14 @@ def ingest_stage(src: Usd.Stage, cfg: ProjectConfig | None = None,
     report = IngestReport(src.GetRootLayer().identifier)
     exporter = exporter_of(src.GetRootLayer())
     stage = Usd.Stage.Open(src.Flatten())
+    report.retyped = retype_merged_prims(stage)
     _merge_transforms_and_shapes(stage, report)
     for prim in stage.GetPseudoRoot().GetChildren():
         rb = unwrap(prim)
         if rb is not None:
             report.unwrapped.append(f"{prim.GetPath()}: {rb.from_up}-up {rb.from_mpu:g} m/unit content")
     _dissolve_generated_roots(stage, report)
-    _fix_names(stage, cfg.prim_name_regex, report)
+    report.renamed = fix_names(stage, cfg.prim_name_regex)
     _lights(stage, exporter, report)
     # files without units/axis metadata mean USD's fallbacks (Y-up, centimetres)
     rebase = rebase_stage(stage, cfg.up_axis, cfg.meters_per_unit)
@@ -347,5 +358,5 @@ def convert_with_blender(path: str, out: str, blender: str | None = None, config
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
-__all__ = ["ingest_stage", "convert_with_blender", "blender_executable", "IngestReport", "USD_FORMATS",
+__all__ = ["ingest_stage", "convert_with_blender", "blender_executable", "fix_names", "IngestReport", "USD_FORMATS",
            "BLENDER_FORMATS"]

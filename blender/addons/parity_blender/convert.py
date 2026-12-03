@@ -199,7 +199,7 @@ def convert(path: str, out: str, config: ProjectConfig | None = None):
     if not objects:
         raise RuntimeError(f"{path}: the importer created nothing")
     print(f"[Parity] {os.path.basename(path)}: {len(objects)} object(s) imported")
-    return export.export_usd(out, selection=False, config=cfg)
+    return export.export_usd(out, selection=False, config=cfg, rename_invalid=True)
 
 
 def main() -> None:

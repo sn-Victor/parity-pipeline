@@ -12,11 +12,13 @@ Steps
      rotate(-90)/scale(100) on the root prims, which Unreal imports as tiny
      meshes on scaled actors.
   2. describe the scene (build_spec): Parity materials per mesh or GeomSubset,
-     game data per object, shot camera, the rig (in Blender's world)
+     game data per object, shot camera, the rig (in Blender's world). Before
+     that, animated objects get their type back: the exporter writes each one
+     (mesh, light or camera) as an Xform holding its data
   3. clean up after Blender's exporter (_clean_export): its material prims, the
      sun's light (the rig replaces it), its sun intensity convention (Strength
-     / 4) on other suns, cameras written as Xforms, empties that stand in for
-     typeless/Scope prims of an imported file, its bookkeeping attributes
+     / 4) on other suns, empties that stand in for typeless/Scope prims of an
+     imported file, its bookkeeping attributes
   4. parity.publish.post_process - the exact post-process the Maya exporter
      uses - bakes units/axes into the data (parity.rebase) and authors the
      contract, game data and rig; then the validator writes an HTML report
@@ -29,9 +31,15 @@ import bpy
 from pxr import Usd, UsdGeom, UsdShade
 
 from parity.config import ProjectConfig, find_config
+from parity.ingest import fix_names
 from parity.lighting import blender_exporter_lights
 from parity.materials import binding_targets
-from parity.publish import PublishSpec, is_static_group, post_process
+from parity.publish import (
+    PublishSpec,
+    is_static_group,
+    post_process,
+    retype_merged_prims,
+)
 from parity.validate import validate
 
 from . import gamedata, materials, rig
@@ -91,6 +99,20 @@ def _root_objects(objects) -> list:
     return [o for o in objects if o.parent is None or o.parent not in chosen]
 
 
+def usd_type(obj) -> str | None:
+    """The prim type Blender's exporter gives an object's data."""
+    if obj is None:
+        return None
+    if obj.type in ("MESH", "CAMERA"):
+        return {"MESH": "Mesh", "CAMERA": "Camera"}[obj.type]
+    if obj.type == "LIGHT":
+        light = obj.data
+        if light.type == "AREA":
+            return "DiskLight" if light.shape in ("DISK", "ELLIPSE") else "RectLight"
+        return {"POINT": "SphereLight", "SPOT": "SphereLight", "SUN": "DistantLight"}.get(light.type)
+    return None
+
+
 def object_prims(stage) -> dict[str, str]:
     """Blender object name -> prim path, from the names Blender authors."""
     out = {}
@@ -146,9 +168,7 @@ def _clean_export(stage, prims: dict[str, str], sun) -> list[str]:
     warnings = []
     remove = set()
     for prim in list(stage.Traverse()):
-        if prim.GetTypeName() == "Xform" and prim.HasAttribute("focalLength") and prim.HasAttribute("projection"):
-            prim.SetTypeName("Camera")            # merge_parent_xform writes cameras as Xform prims
-        elif prim.IsA(UsdShade.Material):         # publish binds Parity materials instead
+        if prim.IsA(UsdShade.Material):           # publish binds Parity materials instead
             parent = prim.GetParent()
             remove.add(str(parent.GetPath() if parent.GetTypeName() == "Scope" else prim.GetPath()))
     if sun is not None and sun.name in prims:   # publish writes the rig's own sun
@@ -177,7 +197,11 @@ def _clean_export(stage, prims: dict[str, str], sun) -> list[str]:
 
 def export_usd(path: str, selection: bool = True, shot: str | None = None, sequence: str | None = None,
                camera=None, frame_range: tuple[float, float] | None = None, animation: bool = True,
-               config: ProjectConfig | None = None, report_html: bool = True, context=None):
+               config: ProjectConfig | None = None, report_html: bool = True, context=None,
+               rename_invalid: bool = False):
+    """rename_invalid: give prims the project's naming rule rejects a valid
+    name instead of failing validation (parity ingest does, for files made
+    elsewhere)."""
     context = context or bpy.context
     scene = context.scene
     context.view_layer.update()        # matrix_world (the rig, cameras) must be current
@@ -225,6 +249,9 @@ def export_usd(path: str, selection: bool = True, shot: str | None = None, seque
     UsdGeom.SetStageMetersPerUnit(stage, rig.blender_mpu(scene))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     prims = object_prims(stage)
+    # its exporter writes every animated object as an Xform holding the object's data
+    retype_merged_prims(stage, {path: kind for name, path in prims.items()
+                                if (kind := usd_type(bpy.data.objects.get(name)))})
     sun = rig.find_sun(scene)
     default = next((prims[o.name] for o in _root_objects([o for o in objects if o is not sun]) if o.name in prims),
                    None)
@@ -233,6 +260,8 @@ def export_usd(path: str, selection: bool = True, shot: str | None = None, seque
     spec = build_spec(stage, objects, scene, prims, shot, sequence, camera, frame_range if animation else None, path)
     warnings = _clean_export(stage, prims, sun)
     result = post_process(stage, spec, cfg, path)
+    if rename_invalid:
+        warnings += [f"renamed {r}" for r in fix_names(stage, cfg.prim_name_regex)]
     for w in warnings + result.warnings:
         print(f"[Parity] {w}")
     stage.GetRootLayer().Save()

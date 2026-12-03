@@ -10,7 +10,7 @@ from parity.config import ProjectConfig
 from parity.gamedata import from_dcc_properties, read_game_data
 from parity.ingest import ingest_stage
 from parity.manifest import build_manifest, diff_manifests
-from parity.materials import ParityMaterial, _from_preview_surface, author_material, read_material
+from parity.materials import ParityMaterial, _from_preview_surface, author_material, bound_material, read_material
 from parity.rebase import rebase_stage, root_conversion
 from parity.testdata import MATERIAL_LIBRARY
 from parity.validate import validate
@@ -229,6 +229,37 @@ def test_stock_exporter_layout_ingests_to_the_natively_authored_scene():
     assert stage.GetPrimAtPath("/Props/Crate").IsA(UsdGeom.Mesh) and stage.GetPrimAtPath("/Cam").IsA(UsdGeom.Camera)
     assert diff_manifests(build_manifest(native, CFG), build_manifest(stage, CFG)) == []
     assert not [i for i in validate(stage, CFG).issues if i.severity.name == "ERROR" and i.rule != "M004"]
+
+
+def test_animated_objects_written_as_xforms_ingest_as_what_they_are():
+    """Blender's exporter, merging each object into its data prim, types every
+    animated one Xform: ingest gives back the type, so Unreal gets the scene."""
+    def scene():
+        stage = dcc_scene("Z", 1.0)
+        sun = UsdLux.DistantLight(stage.GetPrimAtPath("/Sun"))      # authored, as an exporter writes it
+        sun.CreateIntensityAttr(3.0)
+        sun.CreateAngleAttr(0.5)
+        return stage
+    native, _ = ingest_stage(scene(), CFG)
+    merged = scene()
+    for path in ("/Props/Crate", "/Cam", "/Sun"):
+        merged.GetPrimAtPath(path).SetTypeName("Xform")
+    stage, report = ingest_stage(merged, CFG)
+    assert sorted(report.retyped) == ["/Cam: Xform -> Camera", "/Props/Crate: Xform -> Mesh",
+                                      "/Sun: Xform -> DistantLight"]
+    assert diff_manifests(build_manifest(native, CFG), build_manifest(stage, CFG)) == []
+
+
+def test_renamed_root_stays_the_default_prim():
+    from parity.ingest import _move
+    stage = dcc_scene("Y", 0.01)
+    layer = stage.GetRootLayer()
+    assert _move(layer, Sdf.Path("/Props"), Sdf.Path.absoluteRootPath, "_Props")       # bindings follow it
+    layer.defaultPrim = "_Props"
+    assert bound_material(stage.GetPrimAtPath("/_Props/Crate")).GetPath() == Sdf.Path("/_Props/Looks/MI_Crate")
+    stage, report = ingest_stage(stage, CFG)
+    assert "/_Props -> Props" in report.renamed and stage.GetDefaultPrim().GetPath() == Sdf.Path("/Props")
+    assert bound_material(stage.GetPrimAtPath("/Props/Crate")).GetPath() == Sdf.Path("/Props/Looks/MI_Crate")
 
 
 def test_validator_flags_and_fixes_a_root_wrapper():

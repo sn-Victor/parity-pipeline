@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 
-from pxr import Sdf, Tf, Usd, UsdGeom, UsdShade
+from pxr import Sdf, Tf, Usd, UsdGeom, UsdLux, UsdShade
 
 from .config import ProjectConfig
 from .gamedata import canonical, write_game_data
@@ -78,6 +78,77 @@ def _apply_units(stage: Usd.Stage, cfg: ProjectConfig, result: PublishResult) ->
     UsdGeom.SetStageUpAxis(stage, cfg.up_axis.upper())
     UsdGeom.SetStageMetersPerUnit(stage, cfg.meters_per_unit)
     return cfg.up_axis
+
+
+_CAMERA_ATTRS = {"focalLength", "horizontalAperture", "verticalAperture", "projection", "clippingRange"}
+
+
+def _holds_data(prim: Usd.Prim, kind: str) -> bool:
+    """Whether the data of a kind of prim is authored on prim itself (rather
+    than on a child, as when an object with children isn't merged)."""
+    names = {a.GetName() for a in prim.GetAuthoredAttributes()}
+    if kind == "Mesh":
+        return "faceVertexCounts" in names or "points" in names
+    if kind == "Camera":
+        return bool(names & _CAMERA_ATTRS)
+    return any(n.startswith("inputs:") for n in names)
+
+
+def _flat(prim: Usd.Prim) -> bool | None:
+    """Whether a light's extent is flat (disk, rect) or a box (sphere); None without one."""
+    extent = prim.GetAttribute("extent").Get() if prim.HasAttribute("extent") else None
+    if not extent or len(extent) != 2:
+        return None
+    return abs(extent[0][2]) < 1e-9 and abs(extent[1][2]) < 1e-9
+
+
+def _type_from_attributes(prim: Usd.Prim) -> str | None:
+    """The schema a prim's authored attributes belong to. Exporters leave out
+    values at their defaults (a 1 x 1 rect light has no width or height), so
+    a light's extent decides what its sizes don't."""
+    names = {a.GetName() for a in prim.GetAuthoredAttributes()}
+    if {"faceVertexCounts", "faceVertexIndices", "points"} <= names:
+        return "Mesh"
+    if "focalLength" in names and names & (_CAMERA_ATTRS - {"focalLength"}):
+        return "Camera"
+    if "inputs:intensity" not in names:
+        return None
+    if "inputs:texture:file" in names:
+        return "DomeLight"
+    if names & {"inputs:width", "inputs:height"}:
+        return "RectLight"
+    if "inputs:angle" in names:
+        return "DistantLight"
+    if "inputs:length" in names:
+        return "CylinderLight"
+    flat = _flat(prim)
+    if "treatAsPoint" in names or prim.HasAPI(UsdLux.ShapingAPI):
+        return "SphereLight"
+    if "inputs:radius" in names:
+        return "DiskLight" if flat else "SphereLight"
+    if flat is not None:
+        return "RectLight" if flat else "SphereLight"
+    return "DistantLight"                       # no size and no extent
+
+
+def retype_merged_prims(stage: Usd.Stage, types: dict[str, str] | None = None) -> list[str]:
+    """Give back their type to prims written as a plain Xform that hold a
+    mesh's, camera's or light's data. Blender's exporter (4.5 and 5.x) does
+    this to every animated object when it merges the object into its data
+    prim (merge_parent_xform), and an Xform is all Unreal would import.
+    types: prim path -> type for the prims whose type the caller knows (an
+    exporter knows each object's); the rest are read from their attributes.
+    Returns what it changed."""
+    changed = []
+    for prim in stage.Traverse():
+        if prim.GetTypeName() != "Xform":
+            continue
+        known = (types or {}).get(str(prim.GetPath()))
+        kind = (known if _holds_data(prim, known) else None) if known else _type_from_attributes(prim)
+        if kind and kind != "Xform":
+            prim.SetTypeName(kind)
+            changed.append(f"{prim.GetPath()}: Xform -> {kind}")
+    return changed
 
 
 def ensure_st(stage: Usd.Stage) -> None:
@@ -205,4 +276,4 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
 
 
 __all__ = ["PublishSpec", "PublishResult", "post_process", "material_prim_name", "is_static_group", "ensure_st",
-           "PROVENANCE_KEY"]
+           "retype_merged_prims", "PROVENANCE_KEY"]
