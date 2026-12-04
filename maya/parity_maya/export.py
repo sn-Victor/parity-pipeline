@@ -40,7 +40,7 @@ from parity.materials import (
 from parity.publish import PublishSpec, post_process
 from parity.validate import validate
 
-from . import gamedata, rig, shader
+from . import gamedata, lights, rig, shader, surfaces
 
 MAYA_FPS = {"game": 15, "film": 24, "pal": 25, "ntsc": 30, "show": 48, "palf": 50, "ntscf": 60}
 
@@ -172,17 +172,23 @@ def _shading_groups(roots) -> dict[str, tuple[str, str | None]]:
 
 def _material(stage, mat_path: str, node: str | None, texture_root: str, taken: dict, notes: list):
     """The contract for one material mayaUSD exported: a Parity shader's own
-    values, or for any other Maya material the network mayaUSD wrote for it,
-    read like another tool's (parity ingest) with its ORM texture packed."""
+    values; standardSurface, aiStandardSurface, openPBRSurface and lambert read
+    from Maya (surfaces); any other shader from the network mayaUSD wrote, read
+    like another tool's (parity ingest). Its ORM texture is packed."""
     if node and shader.is_parity_material(node):
         return shader.read_material(node, texture_root)
     name = (node or Sdf.Path(mat_path).name).split(":")[-1]
-    material = UsdShade.Material(stage.GetPrimAtPath(mat_path))
-    pm = read_material(material)
+    pm = surfaces.read_surface(node) if node else None
     if pm is None:
-        notes.append(f"{name}: mayaUSD wrote {unreadable_network(material)} for it, which Parity doesn't read, "
-                     "so it reaches Unreal without a material")
-        return None
+        material = UsdShade.Material(stage.GetPrimAtPath(mat_path))
+        surfaces.convert_network_colours(material)
+        pm = read_material(material)
+        if pm is None:
+            notes.append(f"{name}: mayaUSD wrote {unreadable_network(material)} for it, which Parity doesn't read, "
+                         "so it reaches Unreal without a material")
+            return None
+        if node:
+            surfaces.add_normal_map(pm, node)
     pm.name = name
     if pm.orm_sources:
         try:
@@ -246,6 +252,7 @@ def _drop_rig_sun(stage) -> None:
 
 def _post_process(stage, roots, cfg, shot, sequence, camera, frame_range, path):
     _drop_rig_sun(stage)
+    _, light_notes = lights.size_from_scale(stage, prim_path)     # before publish folds normalize by area
     default = stage.GetDefaultPrim()
     if not default:
         default = next((stage.GetPrimAtPath(prim_path(r)) for r in roots if stage.GetPrimAtPath(prim_path(r))), None)
@@ -256,6 +263,6 @@ def _post_process(stage, roots, cfg, shot, sequence, camera, frame_range, path):
     remove_materials(stage, exported)              # publish authors every material, the contract's way
     result = post_process(stage, spec, cfg, path)
     relative_assets(stage.GetRootLayer(), os.path.dirname(os.path.abspath(path)))
-    for w in notes + result.warnings:
+    for w in light_notes + notes + result.warnings:
         cmds.warning(f"Parity: {w}")
     return result

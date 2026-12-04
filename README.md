@@ -185,13 +185,13 @@ python shaders/build_shaders.py --check                   # regenerate + compile
 pytest
 ```
 
-## Maya setup (2023+; tested on Maya 2027)
+## Maya setup (2023+; tested on Maya 2027 with mayaUSD 0.38)
 1. Maya 2023+ with the `mayaUsdPlugin` and `glslShader` plugins.
 2. Put `maya/parity.mod` on `MAYA_MODULE_PATH` (it adds `maya/` and the repo root to `PYTHONPATH`), and append `maya/userSetup.py` to yours. A **Parity** menu appears.
 3. **Create Lighting Rig**, then **Create Parity Material on Selection**. Work in Viewport 2.0 with colour management set to Raw for these shaders (they output display-ready sRGB).
 4. Tag objects in **Game Data…** and use **Export Selection to USD…**, which runs the validator and writes `<file>.parity.html`.
 5. **Import Parity USD…** brings in files from Blender (or anywhere) with their materials, game data, rig and shot.
-6. Look-dev checks need `mayapy -m pip install numpy pillow`.
+6. Exporting Maya's own materials packs their occlusion/roughness/metallic maps into one ORM texture, which needs Pillow in Maya's Python: `mayapy -m pip install --user pillow`. Maya 2027 ships NumPy; older versions also need `numpy` (look-dev checks need both).
 
 ## Blender setup (4.2+; tested on 4.5 LTS and 5.3)
 1. *Preferences › File Paths › Script Directories*: add `<repo>/blender`, restart, and enable **Parity** under Add-ons. Blender ships `pxr` and NumPy, so there's nothing to install.
@@ -209,7 +209,7 @@ rig.create_rig()
 export.export_usd("//shots/sh010/anim.usda", selection=False, shot="sh010", sequence="sq01")
 ```
 
-## Unreal setup (UE 5.1+; tested on UE 5.8)
+## Unreal setup (UE 5.1+; not yet run in an installed Unreal)
 1. Enable the **USD Importer** and **Python Editor Script Plugin** plugins.
 2. Add `<repo>/unreal/Python` to *Project Settings › Python › Additional Paths*. On startup `init_unreal.py` adds **Tools › Parity**.
 3. Run **Build Master Materials** once. Then:
@@ -243,10 +243,11 @@ Each writes `maya_results.json` / `unreal_results.json` into the checks folder, 
 ## What is tested here, and what isn't
 | Part | Status |
 |---|---|
-| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 224 automated tests, run in CI |
+| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 236 automated tests, run in CI |
 | Shader library: GLSL, GLSL ES, HLSL and Blender GLSL compile; GPU output == reference | automated, in CI |
 | Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, FBX / glTF / OBJ / stock-USD / MaterialX ingest, ORM packing from separate maps, stock-export lights, Parity lights through Blender and back, the `parity checks` cases, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof tables). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
-| Maya and Unreal packages | **run inside Maya 2027 and Unreal Engine 5.8.** Those runs are manual: CI can't install either application, so there the packages are import-checked against stubbed `maya`/`unreal` modules, and the pure logic in them (name mapping, prim paths, face runs, the level check's comparison) is unit-tested. That includes the Unreal level check and the masters' opacity wiring. The Maya exporter uses the same `parity.publish` code the Blender tests exercise. Older versions may need small API fixes; `compat.py` and the mayaUSD flag fallback exist for exactly this. Changes since those runs (the Unreal rig sun's angle; light units through the shared publish step; the Maya rig keeping the sun's angle and one sun through mayaUSD) are checked by `run_maya_checks.py` / `run_unreal_checks.py` (see *Checking inside Maya and Unreal*), which haven't been run in the apps yet. |
+| Maya package | **run inside Maya 2027** (mayaUSD 0.38), headless through `mayapy`. The four `parity checks` cases survive the round trip through Maya (4 of 4). `maya/tests/run_maya_tests.py` (run by `tests/test_maya.py` whenever Maya is installed) exports scenes built the way a Maya artist builds them and checks what Unreal gets: standardSurface, aiStandardSurface, openPBRSurface, lambert and blinn, with textures, roughness packed into ORM, per-face assignments, normal maps through bump2d or aiNormalMap, colours converted from Maya's ACEScg rendering space, and area-light size in both directions. CI can't install Maya, so there the package is import-checked against a stubbed `maya` module. |
+| Unreal package | **not yet run in an installed Unreal.** CI import-checks it against a stubbed `unreal` module, and its pure logic (the level check's comparison, the masters' opacity wiring) is unit-tested. `unreal/tests/run_unreal_checks.py` is ready to run with `parity checks DIR --run` once Unreal is installed. |
 
 Each Unreal-side transform comes from `parity.convert`. It reproduces the axis convention of Unreal's own USD importer and is tested against hundreds of random rotations. A spawned Blueprint or camera therefore lines up with geometry the engine imported itself.
 
@@ -272,8 +273,9 @@ parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   png.py           dependency-free PNG writer, 8/16-bit (Blender's and Unreal's Python have no Pillow)
   sample.py        production-shaped sample data
 shaders/           shared shading library + generator for every target
-maya/parity_maya/  shader, rig, gamedata, export, importer, lookdev, ui
-maya/tests/        run_maya_checks.py: the check cases inside Maya (mayapy or the Script Editor)
+maya/parity_maya/  shader, rig, gamedata, export, importer, surfaces (Maya's own shaders), lights, lookdev, ui
+maya/tests/        run_maya_checks.py: the check cases inside Maya (mayapy or the Script Editor);
+                   run_maya_tests.py: Maya-built scenes to Unreal (tests/test_maya.py)
 blender/addons/parity_blender/
                    props, materials, gamedata, rig, gpu, engine, export, importer, convert, lookdev, ui
 blender/tests/     in-Blender test runner + interactive viewport check

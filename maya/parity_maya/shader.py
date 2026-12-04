@@ -4,13 +4,18 @@ A Parity material is a GLSLShader node running parity_viewport.ogsfx. Its
 attributes are the shader's uniforms, which are named exactly like the USD
 material contract, so reading a material back is a straight copy, and what the
 artist sees in Viewport 2.0 is the same shading code Unreal runs.
+
+GLSLShader only adds those attributes when Viewport 2.0 compiles the shader,
+which never happens in batch Maya (mayapy, render farms, the check runs), so
+there they are added here with the types the uniforms get.
 """
 from __future__ import annotations
 
 import os
+import re
+from functools import cache
 
 from maya import cmds
-
 from parity.materials import ParityMaterial
 from parity.schema import MATERIAL_INPUTS, TEXTURE_INPUTS
 
@@ -33,6 +38,40 @@ def is_parity_material(node: str) -> bool:
             and cmds.attributeQuery(PARITY_TAG, node=node, exists=True))
 
 
+_UNIFORM = re.compile(r"^uniform\s+(float|vec2|vec3|texture2D)\s+(\w+)[^<;]*(<[^>]*>)?\s*(?:=\s*([^;]+))?;", re.MULTILINE)
+
+
+@cache
+def shader_uniforms() -> dict[str, tuple[str, tuple[float, ...], bool]]:
+    """The viewport shader's uniforms that become node attributes:
+    name -> (GLSL type, default, is a colour)."""
+    with open(SHADER_PATH, encoding="utf-8") as f:
+        text = f.read()
+    return {m[2]: (m[1], tuple(float(v) for v in re.findall(r"-?[\d.]+(?:e-?\d+)?", m[4] or "")),
+                   "ColorPicker" in (m[3] or "")) for m in _UNIFORM.finditer(text)}
+
+
+def ensure_uniform_attrs(node: str) -> list[str]:
+    """Add the attributes GLSLShader would make for the shader's uniforms where
+    it hasn't (no Viewport 2.0), holding the shader's defaults: float -> float,
+    vecN -> a float compound, texture2D -> a file path string. Returns those added."""
+    added = []
+    for name, (kind, default, colour) in shader_uniforms().items():
+        if cmds.attributeQuery(name, node=node, exists=True):
+            continue
+        if kind == "float":
+            cmds.addAttr(node, longName=name, attributeType="float", defaultValue=default[0] if default else 0.0)
+        elif kind == "texture2D":
+            cmds.addAttr(node, longName=name, dataType="string")
+        else:
+            n = int(kind[-1])
+            cmds.addAttr(node, longName=name, attributeType=f"float{n}", usedAsColor=colour)
+            for axis, value in zip(("RGB" if colour else "XYZ")[:n], default or (0.0,) * n):
+                cmds.addAttr(node, longName=f"{name}{axis}", attributeType="float", parent=name, defaultValue=value)
+        added.append(name)
+    return added
+
+
 def create_material(name: str = "MI_Parity", assign_to=None, **values) -> str:
     """Create a Parity material (and its shading group) and optionally assign it."""
     _ensure_plugins()
@@ -40,6 +79,7 @@ def create_material(name: str = "MI_Parity", assign_to=None, **values) -> str:
         raise RuntimeError(f"Parity shader not built: {SHADER_PATH} (run shaders/build_shaders.py)")
     node = cmds.shadingNode("GLSLShader", asShader=True, name=name)
     cmds.setAttr(f"{node}.shader", SHADER_PATH, type="string")
+    ensure_uniform_attrs(node)
     cmds.addAttr(node, longName=PARITY_TAG, attributeType="bool", defaultValue=True)
     sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=f"{node}SG")
     cmds.connectAttr(f"{node}.outColor", f"{sg}.surfaceShader", force=True)

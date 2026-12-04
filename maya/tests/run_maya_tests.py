@@ -73,10 +73,23 @@ class Skip(Exception):
     pass
 
 
-def fresh_scene() -> None:
+def fresh_scene(rendering_space: str = "ACEScg") -> None:
+    """An empty scene in the project's convention (Y-up, cm, 24 fps), colour
+    managed in Maya's default rendering space unless told otherwise."""
     cmds.file(new=True, force=True)
     cmds.upAxis(axis="y", rotateView=True)
     cmds.currentUnit(linear="cm", time="film")
+    cmds.colorManagementPrefs(edit=True, cmEnabled=True)
+    cmds.colorManagementPrefs(edit=True, renderingSpaceName=rendering_space)
+
+
+# ACEScg -> linear Rec.709, as published with ACES (the colour a swatch in Maya's
+# default rendering space is in Unreal's)
+ACESCG_TO_REC709 = ((1.70505, -0.62179, -0.08326), (-0.13026, 1.14080, -0.01055), (-0.02400, -0.12897, 1.15297))
+
+
+def rec709(rgb, weight: float = 1.0) -> tuple:
+    return tuple(weight * sum(m * c for m, c in zip(row, rgb)) for row in ACESCG_TO_REC709)
 
 
 def texture(name: str, pixels) -> str:
@@ -143,7 +156,8 @@ class Contract:
 def maya_materials_reach_unreal_as_maya_shows_them():
     """standardSurface with textures, lambert, blinn, a per-face split and an
     unassigned mesh: every material gets the contract with the values Maya
-    renders, textures relative to the file, roughness packed into ORM."""
+    renders (colours from ACEScg in Unreal's Rec.709), textures relative to
+    the file, roughness packed into ORM, the bump2d normal map kept."""
     fresh_scene()
     ramp = np.linspace(0.2, 0.8, 16, dtype=np.float32).reshape(4, 4, 1)
     base = texture("crate_base.png", np.concatenate([ramp, 1.0 - ramp, np.full_like(ramp, 0.5)], axis=2))
@@ -165,18 +179,18 @@ def maya_materials_reach_unreal_as_maya_shows_them():
     panel = cmds.polyPlane(name="panel", subdivisionsX=1, subdivisionsY=1)[0]
     cmds.move(300, 0, 0, panel)
     lam = cmds.shadingNode("lambert", asShader=True, name="M_Panel")
-    cmds.setAttr(f"{lam}.color", 0.2, 0.6, 0.3, type="double3")
+    cmds.setAttr(f"{lam}.color", 0.5, 0.4, 0.3, type="double3")       # colours inside both gamuts
     cmds.setAttr(f"{lam}.diffuse", 0.8)
     assign(lam, panel)
 
     split = cmds.polyCube(name="split")[0]
     cmds.move(-300, 0, 0, split)
     blinn = cmds.shadingNode("blinn", asShader=True, name="M_Blinn")
-    cmds.setAttr(f"{blinn}.color", 0.9, 0.1, 0.1, type="double3")
+    cmds.setAttr(f"{blinn}.color", 0.6, 0.3, 0.2, type="double3")
     cmds.setAttr(f"{blinn}.diffuse", 0.8)
     paint = cmds.shadingNode("standardSurface", asShader=True, name="M_Paint")
     cmds.setAttr(f"{paint}.base", 0.8)
-    cmds.setAttr(f"{paint}.baseColor", 0.1, 0.2, 0.9, type="double3")
+    cmds.setAttr(f"{paint}.baseColor", 0.3, 0.4, 0.6, type="double3")
     cmds.setAttr(f"{paint}.metalness", 1.0)
     cmds.setAttr(f"{paint}.specularRoughness", 0.3)
     assign(blinn, f"{split}.f[0:1]")
@@ -209,7 +223,7 @@ def maya_materials_reach_unreal_as_maya_shows_them():
             except ImageReadError as exc:
                 problems.append(f"M_Crate: can't read the packed ORM back ({exc})")
 
-    Contract(stage, "/panel").expect(problems, "M_Panel", baseColor=(0.16, 0.48, 0.24))
+    Contract(stage, "/panel").expect(problems, "M_Panel", baseColor=rec709((0.5, 0.4, 0.3), 0.8), specular=0.0)
 
     slots = {}
     for subset in UsdShade.MaterialBindingAPI(stage.GetPrimAtPath("/split")).GetMaterialBindSubsets():
@@ -220,8 +234,8 @@ def maya_materials_reach_unreal_as_maya_shows_them():
     else:
         if (slots["M_Blinn"][1], slots["M_Paint"][1]) != (2, 4):
             problems.append(f"/split faces per slot {slots['M_Blinn'][1]}/{slots['M_Paint'][1]}, Maya has 2/4")
-        slots["M_Blinn"][0].expect(problems, "M_Blinn", baseColor=(0.72, 0.08, 0.08))
-        slots["M_Paint"][0].expect(problems, "M_Paint", baseColor=(0.08, 0.16, 0.72), metallic=1.0,
+        slots["M_Blinn"][0].expect(problems, "M_Blinn", baseColor=rec709((0.6, 0.3, 0.2), 0.8))
+        slots["M_Paint"][0].expect(problems, "M_Paint", baseColor=rec709((0.3, 0.4, 0.6), 0.8), metallic=1.0,
                                    roughness=0.3)
 
     if Contract(stage, "/plain").name is not None:
@@ -258,6 +272,107 @@ def parity_materials_keep_their_per_face_assignments():
         problems.append(f"/tile faces per slot {slots['MI_Grout'][1]}/{slots['MI_Tile'][1]}, Maya has 2/4")
     slots["MI_Grout"][0].expect(problems, "MI_Grout", baseColor=(0.3, 0.3, 0.3), roughness=0.9)
     slots["MI_Tile"][0].expect(problems, "MI_Tile", baseColor=(0.8, 0.7, 0.5), roughness=0.4)
+    return problems, {"export": out}
+
+
+@test
+def arnold_and_openpbr_materials_reach_unreal_as_maya_shows_them():
+    """aiStandardSurface (which mayaUSD writes no network for) with a textured
+    base colour, a roughness map and a DirectX normal map through aiNormalMap;
+    openPBRSurface (whose colour mayaUSD gamma-shifts) with plain values."""
+    fresh_scene()
+    try:
+        cmds.loadPlugin("mtoa", quiet=True)
+    except RuntimeError as exc:
+        raise Skip(f"Arnold (mtoa) isn't installed: {exc}") from exc
+    ramp = np.linspace(0.1, 0.9, 16, dtype=np.float32).reshape(4, 4, 1)
+    base = texture("arnold_base.png", np.tile(np.array([0.7, 0.5, 0.3], np.float32), (4, 4, 1)))
+    rough = texture("arnold_rough.png", ramp)
+    normal = texture("arnold_normal.png", np.tile(np.array([0.5, 0.5, 1.0], np.float32), (4, 4, 1)))
+
+    arnold = cmds.polyCube(name="arnold")[0]
+    ai = cmds.shadingNode("aiStandardSurface", asShader=True, name="M_Arnold")
+    cmds.setAttr(f"{ai}.base", 0.9)
+    cmds.connectAttr(f"{file_node(base, 'sRGB')}.outColor", f"{ai}.baseColor", force=True)
+    cmds.setAttr(f"{ai}.metalness", 0.6)
+    cmds.connectAttr(f"{file_node(rough, 'Raw')}.outColorR", f"{ai}.specularRoughness", force=True)
+    nmap = cmds.shadingNode("aiNormalMap", asUtility=True)
+    cmds.setAttr(f"{nmap}.invertY", 1)                                   # a DirectX map
+    cmds.connectAttr(f"{file_node(normal, 'Raw')}.outColor", f"{nmap}.input", force=True)
+    cmds.connectAttr(f"{nmap}.outValue", f"{ai}.normalCamera", force=True)
+    assign(ai, arnold)
+
+    pbr = cmds.polyCube(name="openpbr")[0]
+    cmds.move(300, 0, 0, pbr)
+    op = cmds.shadingNode("openPBRSurface", asShader=True, name="M_OpenPBR")
+    cmds.setAttr(f"{op}.baseWeight", 0.9)
+    cmds.setAttr(f"{op}.baseColor", 0.5, 0.4, 0.3, type="double3")
+    cmds.setAttr(f"{op}.baseMetalness", 0.4)
+    cmds.setAttr(f"{op}.specularRoughness", 0.45)
+    assign(op, pbr)
+
+    out = os.path.join(OUT, "arnold_openpbr.usda")
+    export.export_usd(out, selection=False, report_html=False, config=CFG)
+    stage = Usd.Stage.Open(out)
+    problems = []
+    a = Contract(stage, "/arnold")
+    if a.name != "M_Arnold":
+        problems.append(f"/arnold is bound to {a.name}, not M_Arnold")
+    else:
+        a.expect(problems, "M_Arnold", baseColorTexture="tex/arnold_base.png", baseColor=(0.9, 0.9, 0.9),
+                 metallic=0.6, normalTexture="tex/arnold_normal.png", normalConvention="directx")
+        orm = a.value("ormTexture") or ""
+        if not orm or os.path.isabs(orm) or not os.path.isfile(os.path.join(OUT, orm)):
+            problems.append(f"M_Arnold ormTexture {orm!r}: not a packed texture next to the file")
+    Contract(stage, "/openpbr").expect(problems, "M_OpenPBR", baseColor=rec709((0.5, 0.4, 0.3), 0.9),
+                                       metallic=0.4, roughness=0.45)
+    return problems, {"export": out}
+
+
+@test
+def colours_in_a_rec709_scene_reach_unreal_unchanged():
+    """With Maya's rendering space set to linear Rec.709 (Unreal's), a colour
+    swatch goes across as it is."""
+    fresh_scene("scene-linear Rec.709-sRGB")
+    cube = cmds.polyCube(name="cube")[0]
+    ss = cmds.shadingNode("standardSurface", asShader=True, name="M_Linear")
+    cmds.setAttr(f"{ss}.base", 1.0)
+    cmds.setAttr(f"{ss}.baseColor", 0.9, 0.1, 0.1, type="double3")
+    assign(ss, cube)
+    out = os.path.join(OUT, "rec709.usda")
+    export.export_usd(out, selection=False, report_html=False, config=CFG)
+    problems = []
+    Contract(Usd.Stage.Open(out), "/cube").expect(problems, "M_Linear", baseColor=(0.9, 0.1, 0.1))
+    return problems, {"export": out}
+
+
+@test
+def area_lights_reach_unreal_at_their_size():
+    """A Maya area light is 2 x 2 at scale 1: scaled (50, 25) it is a 100 x 50
+    cm rect light in Unreal, and a 200 x 100 rect light imported comes back the
+    same size."""
+    from parity_maya import importer
+    fresh_scene()
+    xf = cmds.shadingNode("areaLight", asLight=True)
+    cmds.rename(xf, "Panel")
+    cmds.setAttr("Panel.scale", 50, 25, 1)
+    out = os.path.join(OUT, "area_light.usda")
+    export.export_usd(out, selection=False, report_html=False, config=CFG)
+    stage = Usd.Stage.Open(out)
+    problems = []
+    light = stage.GetPrimAtPath("/Panel")
+    size = (light.GetAttribute("inputs:width").Get(), light.GetAttribute("inputs:height").Get())
+    if not close(size, (100.0, 50.0)):
+        problems.append(f"exported area light is {size}, Maya shows 100 x 50")
+    scale = build_manifest(stage, CFG)["actors"]["/Panel"]["scale"]
+    if not close(scale, (1.0, 1.0, 1.0)):
+        problems.append(f"exported area light keeps scale {scale}; its size belongs in width and height")
+
+    fresh_scene()
+    importer.import_usd(out)
+    got = tuple(cmds.getAttr("|Panel.scale")[0])
+    if not close(got, (50.0, 25.0, 1.0)):
+        problems.append(f"imported 100 x 50 rect light has scale {got}, Maya needs (50, 25, 1)")
     return problems, {"export": out}
 
 

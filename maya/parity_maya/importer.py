@@ -25,7 +25,7 @@ from parity.lighting import find_sun, read_rig
 from parity.materials import binding_targets, bound_material, read_material
 from parity.rebase import rebased_file
 
-from . import gamedata, rig, shader
+from . import gamedata, lights, rig, shader
 
 
 def dag_path(prim_path: str) -> str:
@@ -77,6 +77,7 @@ def import_usd(path: str) -> dict:
     up = cmds.upAxis(query=True, axis=True).upper()
     with rebased_file(src, path, up, 0.01) as (maya_stage, tmp):
         cmds.mayaUSDImport(file=tmp, primPath="/", readAnimData=True, shadingMode=[["none", "default"]])
+    lights.scale_from_size(maya_stage, _node)          # mayaUSD drops a rect light's width and height
     result = {"materials": 0, "tagged": 0, "rig": False, "unmatched": []}
 
     # materials: one Parity shader per contract, assigned where the USD binds it
