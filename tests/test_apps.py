@@ -47,6 +47,25 @@ def test_finds_the_newest_unreal_the_launcher_installed(tmp_path, monkeypatch, n
     assert apps.find_unreal() == "D:/UE/UnrealEditor-Cmd.exe"
 
 
+def test_finds_an_engine_from_the_launchers_install_records(tmp_path, monkeypatch, no_installs):
+    """The launcher now records installs in Data/Manifests/*.item and leaves
+    LauncherInstalled.dat empty; an engine on another drive is found there."""
+    data = tmp_path / "ProgramData" / "Epic"
+    (data / "UnrealEngineLauncher").mkdir(parents=True)
+    (data / "UnrealEngineLauncher" / "LauncherInstalled.dat").write_text(json.dumps({"InstallationList": []}))
+    manifests = data / "EpicGamesLauncher" / "Data" / "Manifests"
+    manifests.mkdir(parents=True)
+    records = {"a": ("UE_5.8", "F_Apps/UE_5.8", False), "b": ("UE_5.9", "F_Apps/UE_5.9", True),
+               "c": ("Fortnite", "Fortnite", False), "d": ("FabPlugin_5.8", "F_Apps/UE_5.8", False)}
+    for name, (app, where, incomplete) in records.items():
+        _touch(Path(apps.unreal_editor(str(tmp_path / where))))
+        (manifests / f"{name}.item").write_text(json.dumps(
+            {"AppName": app, "InstallLocation": str(tmp_path / where), "bIsIncompleteInstall": incomplete}))
+    (manifests / "broken.item").write_text("{not json")
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+    assert apps.find_unreal() == apps.unreal_editor(str(tmp_path / "F_Apps" / "UE_5.8"))   # 5.9 is half installed
+
+
 def test_finds_the_newest_mayapy_maya_registered(tmp_path, monkeypatch, no_installs):
     for v in ("2026", "2027"):
         _touch(tmp_path / f"Maya{v}" / "bin" / "mayapy.exe")

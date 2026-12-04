@@ -209,7 +209,7 @@ rig.create_rig()
 export.export_usd("//shots/sh010/anim.usda", selection=False, shot="sh010", sequence="sq01")
 ```
 
-## Unreal setup (UE 5.1+; not yet run in an installed Unreal)
+## Unreal setup (UE 5.1+; tested on UE 5.8.4)
 1. Enable the **USD Importer** and **Python Editor Script Plugin** plugins.
 2. Add `<repo>/unreal/Python` to *Project Settings › Python › Additional Paths*. On startup `init_unreal.py` adds **Tools › Parity**.
 3. Run **Build Master Materials** once. Then:
@@ -243,11 +243,11 @@ Each writes `maya_results.json` / `unreal_results.json` into the checks folder, 
 ## What is tested here, and what isn't
 | Part | Status |
 |---|---|
-| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 236 automated tests, run in CI |
+| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 239 automated tests, run in CI |
 | Shader library: GLSL, GLSL ES, HLSL and Blender GLSL compile; GPU output == reference | automated, in CI |
 | Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, FBX / glTF / OBJ / stock-USD / MaterialX ingest, ORM packing from separate maps, stock-export lights, Parity lights through Blender and back, the `parity checks` cases, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof tables). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
 | Maya package | **run inside Maya 2027** (mayaUSD 0.38), headless through `mayapy`. The four `parity checks` cases survive the round trip through Maya (4 of 4). `maya/tests/run_maya_tests.py` (run by `tests/test_maya.py` whenever Maya is installed) exports scenes built the way a Maya artist builds them and checks what Unreal gets: standardSurface, aiStandardSurface, openPBRSurface, lambert and blinn, with textures, roughness packed into ORM, per-face assignments, normal maps through bump2d or aiNormalMap, colours converted from Maya's ACEScg rendering space, and area-light size in both directions. CI can't install Maya, so there the package is import-checked against a stubbed `maya` module. |
-| Unreal package | **not yet run in an installed Unreal.** CI import-checks it against a stubbed `unreal` module, and its pure logic (the level check's comparison, the masters' opacity wiring) is unit-tested. `unreal/tests/run_unreal_checks.py` is ready to run with `parity checks DIR --run` once Unreal is installed. |
+| Unreal package | **run inside Unreal Engine 5.8.4**, headless through `UnrealEditor-Cmd`. The four `parity checks` cases import with `import_shot` and pass the level check (4 of 4): actors and transforms, Parity's material instances on the meshes, the ORM texture's settings, the rig sun, and every light's intensity, size and cone matching the file. CI can't install Unreal, so there the package is import-checked against a stubbed `unreal` module, and `tests/test_no_numpy.py` runs everything the Unreal side calls in `parity` with NumPy unavailable, as it is in Unreal's Python. |
 
 Each Unreal-side transform comes from `parity.convert`. It reproduces the axis convention of Unreal's own USD importer and is tested against hundreds of random rotations. A spawned Blueprint or camera therefore lines up with geometry the engine imported itself.
 

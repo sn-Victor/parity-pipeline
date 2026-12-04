@@ -11,7 +11,7 @@ from parity.config import ProjectConfig
 from parity.convert import convert_direction
 from parity.lighting import read_rig
 
-from .compat import EAL, actor_subsystem, linear_color, log, set_props
+from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, linear_color, log, set_props
 
 SUN_LABEL = "Parity_Sun"
 PPV_LABEL = "Parity_Exposure"
@@ -52,8 +52,8 @@ def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
         set_props(mpc, vector_parameters=vectors, scalar_parameters=scalars)
         EAL.save_loaded_asset(mpc)
         for name, v in values.items():
-            unreal.KismetMaterialLibrary.set_vector_parameter_value(_world(), mpc, name, linear_color(v))
-        unreal.KismetMaterialLibrary.set_scalar_parameter_value(_world(), mpc, "SunIntensity", rig.sun_intensity)
+            MATERIAL_LIBRARY.set_vector_parameter_value(_world(), mpc, name, linear_color(v))
+        MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, "SunIntensity", rig.sun_intensity)
 
     # A directional light shines along its +X; it should point away from the light.
     fx, fy, fz = (-c for c in to_light)

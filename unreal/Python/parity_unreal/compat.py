@@ -5,6 +5,8 @@ import unreal
 
 MEL = unreal.MaterialEditingLibrary
 EAL = unreal.EditorAssetLibrary
+# UKismetMaterialLibrary: Python strips the Kismet prefix (unreal.MaterialLibrary in 5.8)
+MATERIAL_LIBRARY = getattr(unreal, "MaterialLibrary", None) or getattr(unreal, "KismetMaterialLibrary", None)
 
 
 def log(msg: str) -> None:

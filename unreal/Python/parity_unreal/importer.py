@@ -28,12 +28,16 @@ from .compat import EAL, asset_tools, log, set_props, warn
 
 def _usd_import(usd_path: str, folder: str, import_sequences: bool):
     options = unreal.UsdStageImportOptions()
+    # one actor per prim, as the file has it (game data, transforms and material slots live on prims):
+    # left alone, UE 5.8 collapses an Xform and the meshes under it into one static mesh and actor
     set_props(options, import_actors=True, import_geometry=True, import_skeletal_animations=True,
               import_level_sequences=import_sequences, import_materials=True,
-              prim_path_folder_structure=False)
+              prim_path_folder_structure=False, use_prim_kinds_for_collapsing=True, kinds_to_collapse=0)
     task = unreal.AssetImportTask()
+    # the level import (actors and assets): left to choose, an import task takes the asset-only
+    # UsdStageAssetImportFactory (UE 5.8), which brings in no actors whatever the options say
     set_props(task, filename=usd_path, destination_path=folder, automated=True, save=True,
-              replace_existing=True, options=options)
+              replace_existing=True, options=options, factory=unreal.UsdStageImportFactory())
     asset_tools().import_asset_tasks([task])
     return list(task.get_editor_property("imported_object_paths") or [])
 

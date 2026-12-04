@@ -80,18 +80,26 @@ def assign_by_slot_name(asset_folder: str, instances: dict[str, object]) -> int:
         else:
             continue
         changed = False
-        for slot in slots:
+        for i, slot in enumerate(slots):
             current = slot.get_editor_property("material_interface")
+            # UE 5.8 names a USD mesh's slots by index ("0"); the importer's material keeps the prim's name
             names = {str(slot.get_editor_property("material_slot_name"))}
             if current:
                 names.add(current.get_name())
             match = next((mi for key, mi in instances.items() if key in names or f"MI_{key}" in names), None)
-            if match and current != match:
+            if not match or current == match:
+                continue
+            if isinstance(asset, unreal.StaticMesh):
+                asset.set_material(i, match)       # writing static_materials back is ignored in UE 5.8
+                if asset.get_material(i) != match:
+                    warn(f"{asset.get_name()} slot {i}: {match.get_name()} didn't take")
+                    continue
+            else:
                 slot.set_editor_property("material_interface", match)
-                changed = True
-                count += 1
+            changed = True
+            count += 1
         if changed:
-            prop = "static_materials" if isinstance(asset, unreal.StaticMesh) else "materials"
-            asset.set_editor_property(prop, slots)
-            EAL.save_loaded_asset(asset)
+            if isinstance(asset, unreal.SkeletalMesh):
+                asset.set_editor_property("materials", slots)
+            EAL.save_loaded_asset(asset, False)
     return count

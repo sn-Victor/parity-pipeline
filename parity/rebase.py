@@ -33,9 +33,14 @@ import contextlib
 import math
 import os
 from dataclasses import dataclass
+from functools import cached_property
 
-import numpy as np
 from pxr import Gf, Usd, UsdGeom, UsdSkel
+
+try:
+    import numpy as np
+except ImportError:          # Unreal's Python: the validator finds conversions; rebasing them needs NumPy
+    np = None
 
 from .cameras import is_aimed
 
@@ -77,7 +82,11 @@ class Rebase:
         self.R_inv = self.R.GetInverse()
         self.C = self.R * Gf.Matrix4d(1.0).SetScale(self.s)
         self.C_inv = self.C.GetInverse()
-        self.Rn = np.array(self.R3, dtype=np.float64)          # rows = images of the basis vectors
+
+    @cached_property
+    def Rn(self):
+        """R3 as a NumPy array (rows = images of the basis vectors), for whole arrays of values."""
+        return np.array(self.R3, dtype=np.float64)
 
     @property
     def identity(self) -> bool:
@@ -432,5 +441,13 @@ def rebased_file(stage: Usd.Stage, source_path: str, up_axis: str, meters_per_un
             os.remove(path)
 
 
-__all__ = ["rebase_stage", "rebased_copy", "rebased_file", "root_conversion", "unwrap", "Rebase", "RebaseReport",
-           "axis_rotation"]
+__all__ = [
+    "Rebase",
+    "RebaseReport",
+    "axis_rotation",
+    "rebase_stage",
+    "rebased_copy",
+    "rebased_file",
+    "root_conversion",
+    "unwrap",
+]

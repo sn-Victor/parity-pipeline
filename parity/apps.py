@@ -86,20 +86,35 @@ def unreal_editor(engine_root: str) -> str:
     return os.path.join(engine_root, "Engine", "Binaries", "Win64", "UnrealEditor-Cmd.exe")
 
 
+def _launcher_engines() -> list[tuple[tuple[int, ...], str]]:
+    """(version, folder) of each engine the Epic launcher installed: its
+    install records (Data/Manifests/*.item, what the launcher writes now) and
+    the older LauncherInstalled.dat list."""
+    data = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+    records = []
+    for item in glob.glob(os.path.join(data, "Epic", "EpicGamesLauncher", "Data", "Manifests", "*.item")):
+        try:
+            with open(item, encoding="utf-8") as f:
+                record = json.load(f)
+            if not record.get("bIsIncompleteInstall"):
+                records.append(record)
+        except (OSError, ValueError):
+            pass
+    try:
+        with open(os.path.join(data, "Epic", "UnrealEngineLauncher", "LauncherInstalled.dat"), encoding="utf-8") as f:
+            records += json.load(f).get("InstallationList", [])
+    except (OSError, ValueError, AttributeError):
+        pass
+    return [(_version(r["AppName"]), r["InstallLocation"]) for r in records
+            if isinstance(r, dict) and str(r.get("AppName", "")).startswith("UE_") and r.get("InstallLocation")]
+
+
 def find_unreal() -> str | None:
     """$PARITY_UNREAL, else the newest UnrealEditor-Cmd: engines the Epic
     launcher installed, engines in the registry, then the standard folder."""
     if os.environ.get("PARITY_UNREAL"):
         return os.environ["PARITY_UNREAL"]
-    roots = []
-    launcher = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
-                            "Epic", "UnrealEngineLauncher", "LauncherInstalled.dat")
-    try:
-        with open(launcher, encoding="utf-8") as f:
-            roots += [(_version(i["AppName"]), i["InstallLocation"]) for i in json.load(f).get("InstallationList", [])
-                      if str(i.get("AppName", "")).startswith("UE_")]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    roots = _launcher_engines()
     roots += [(_version(v), loc) for v, loc in _registry(r"SOFTWARE\EpicGames\Unreal Engine", "", "InstalledDirectory")]
     roots += [(_version(p), p) for pattern in UNREAL_GLOBS for p in glob.glob(pattern)]
     return _newest([(v, unreal_editor(root)) for v, root in roots])

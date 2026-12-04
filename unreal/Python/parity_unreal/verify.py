@@ -17,11 +17,18 @@ from __future__ import annotations
 
 from pxr import Usd
 
+import unreal
 from parity.config import ProjectConfig, find_config
 from parity.manifest import build_manifest, diff_manifests
 
 from .compat import log, static_mesh_subsystem, warn
-from .gameplay import ActorIndex, _mesh_components
+from .gameplay import (
+    ActorIndex,
+    mesh_components,
+    physics_body,
+    tags_property,
+    world_transform,
+)
 from .materials import instance_name
 
 
@@ -50,23 +57,44 @@ def expected_view(manifest: dict) -> dict:
     return {"actors": actors}
 
 
+FALLBACK_MATERIAL_ROOTS = ("/USDCore/", "/USDImporter/")
+
+
+def _importer_fallback(material) -> bool:
+    """Unreal's USD importer's own stand-in (an instance of its DisplayColor
+    material, /USDCore/Materials in 5.8) on a mesh the file gives no material
+    it can use: not a material from the file, so not compared."""
+    m = material
+    for _ in range(8):
+        if m is None:
+            return False
+        if m.get_path_name().startswith(FALLBACK_MATERIAL_ROOTS):
+            return True
+        if not isinstance(m, unreal.MaterialInstance):
+            return False
+        m = m.get_editor_property("parent")
+    return False
+
+
 def _read(actor, want: dict, notes: list[str], path: str) -> dict:
-    loc, rot, scale = actor.get_actor_location(), actor.get_actor_rotation(), actor.get_actor_scale3d()
+    """What the level holds for a prim: its actor, or the scene component UE 5.8 made it."""
+    loc, rot, scale = world_transform(actor)
     got = {"location": [loc.x, loc.y, loc.z], "rotation": [rot.pitch, rot.yaw, rot.roll],
            "scale": [scale.x, scale.y, scale.z]}
     try:
         if "tags" in want:
-            got["tags"] = sorted(str(t) for t in actor.get_editor_property("tags"))
-        comps = _mesh_components(actor) if "bounds_cm" in want else []
+            got["tags"] = sorted(str(t) for t in actor.get_editor_property(tags_property(actor)))
+        comps = mesh_components(actor) if "bounds_cm" in want else []
         mesh = comps[0].get_editor_property("static_mesh") if comps else None
         if mesh is not None:
             box = mesh.get_bounding_box()
             got["bounds_cm"] = [[box.min.x, box.min.y, box.min.z], [box.max.x, box.max.y, box.max.z]]
-            got["materials"] = sorted({m.get_name() for c in comps for m in (c.get_materials() or []) if m})
+            got["materials"] = sorted({m.get_name() for c in comps for m in (c.get_materials() or [])
+                                       if m and not _importer_fallback(m)})
             if "collision" in want:
                 got["collision"] = static_mesh_subsystem().get_simple_collision_count(mesh) > 0
         if "physics" in want:
-            root = actor.get_editor_property("root_component")
+            root = physics_body(actor)
             got["physics"] = bool(root.get_editor_property("body_instance").get_editor_property("simulate_physics"))
     except Exception as exc:  # noqa: BLE001  an API difference shouldn't hide the transform check
         notes.append(f"{path}: could not read everything ({exc})")

@@ -105,8 +105,15 @@ def author_material(stage: Usd.Stage, path: str | Sdf.Path, mat: ParityMaterial)
 
 def add_contract(material: UsdShade.Material, mat: ParityMaterial) -> UsdShade.Shader:
     """Give an existing material (e.g. a plain UsdPreviewSurface one from
-    another DCC) the contract network, keeping the networks it has."""
-    return _author_contract(material.GetPrim().GetStage(), material.GetPath(), material, mat)
+    another DCC) the contract network, keeping the networks it has. One with
+    no universal surface (only MDL, say) also gets the preview network: that
+    is what Unreal's USD importer (and any other USD reader) reads, and
+    without it Unreal gives the mesh its display-colour fallback instead."""
+    stage = material.GetPrim().GetStage()
+    shader = _author_contract(stage, material.GetPath(), material, mat)
+    if not material.GetSurfaceOutput().HasConnectedSource():
+        _author_preview_network(stage, material.GetPath(), material, mat)
+    return shader
 
 
 def _author_contract(stage, path: Sdf.Path, material: UsdShade.Material, mat: ParityMaterial) -> UsdShade.Shader:

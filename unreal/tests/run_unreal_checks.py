@@ -47,7 +47,14 @@ def _actors():
 
 
 def _new_level(folder: str, name: str) -> None:
-    if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).new_level(f"{folder}/L_{name}"):
+    """An empty level. UE 5.8's default new level is the Open World template
+    (landscape, sky, its own directional light), which is not what a case brings."""
+    levels = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    try:
+        made = levels.new_level(f"{folder}/L_{name}", False)          # is_partitioned_world (5.3+)
+    except TypeError:
+        made = levels.new_level(f"{folder}/L_{name}")
+    if not made:
         raise RuntimeError(f"could not create the level {folder}/L_{name}")
 
 

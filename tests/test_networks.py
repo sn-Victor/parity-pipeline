@@ -14,7 +14,12 @@ from parity.config import ProjectConfig
 from parity.images import read_image, resize, save_png, srgb_to_linear
 from parity.ingest import ingest_stage
 from parity.manifest import build_manifest, diff_manifests
-from parity.materials import ParityMaterial, author_material, read_material
+from parity.materials import (
+    ParityMaterial,
+    add_contract,
+    author_material,
+    read_material,
+)
 
 pytest.importorskip("PIL.Image")
 CFG = ProjectConfig()
@@ -373,3 +378,25 @@ def test_unreadable_mdl_is_reported_by_name(tmp_path):
     assert read_material(UsdShade.Material(stage.GetPrimAtPath("/Asset/Looks/MI_Crate"))) is None
     _, report = ingest_stage(stage, CFG, str(tmp_path))
     assert any("MDL OmniGlass isn't a network Parity reads" in n for n in report.notes)
+
+
+def test_a_material_unreal_cant_read_gets_the_preview_network_with_its_contract():
+    """An MDL-only material (OmniPBR) has no universal surface, so Unreal's USD
+    importer gave the mesh its display-colour fallback (seen in UE 5.8): given
+    the contract, it also gets the preview network. One with a universal
+    surface of its own keeps that."""
+    stage = Usd.Stage.CreateInMemory()
+    mdl = omnipbr(stage, "/MDL", diffuse_color_constant=(F.Color3f, Gf.Vec3f(0.6, 0.3, 0.1)))
+    add_contract(mdl, read_material(mdl))
+    universal = mdl.ComputeSurfaceSource()[0]
+    assert universal and universal.GetIdAttr().Get() == "UsdPreviewSurface"
+    assert universal.GetInput("diffuseColor").Get() == pytest.approx((0.6, 0.3, 0.1))
+    assert mdl.ComputeSurfaceSource("mdl")[0].GetPath() == "/MDL/Shader"          # its own network stays
+
+    own = UsdShade.Material.Define(stage, "/Own")
+    ps = UsdShade.Shader.Define(stage, "/Own/Mine")
+    ps.CreateIdAttr("UsdPreviewSurface")
+    ps.CreateInput("diffuseColor", F.Color3f).Set(Gf.Vec3f(0.2, 0.4, 0.6))
+    own.CreateSurfaceOutput().ConnectToSource(ps.CreateOutput("surface", F.Token))
+    add_contract(own, read_material(own))
+    assert own.ComputeSurfaceSource()[0].GetPath() == "/Own/Mine"
