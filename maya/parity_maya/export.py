@@ -6,10 +6,15 @@
 
 Steps
   1. mayaUSDExport with game-friendly options (no subdiv scheme, UVs as 'st',
-     colour sets, skeletons and skin, namespaces stripped, cm, Y-up)
+     colour sets, skeletons and skin, namespaces stripped, cm, Y-up), and every
+     Maya material as a UsdPreviewSurface network, assigned per mesh or per
+     face (GeomSubsets)
   2. describe the scene (build_spec) and hand it to parity.publish, the same
      post-process the Blender exporter uses:
-       Parity materials -> contract + preview networks, bound per mesh
+       Parity materials -> contract + preview networks; any other material
+       (standardSurface, lambert, blinn...) read into the contract from the
+       network mayaUSD wrote, occlusion/roughness/metallic packed into an ORM
+       texture; bound where Maya assigned it
        game_* Maya attributes -> typed, canonical game:* USD attributes
        shot metadata, shot camera flag, frame rate and range
        the lighting rig
@@ -19,10 +24,19 @@ from __future__ import annotations
 
 import os
 
-from maya import cmds
-from pxr import Sdf, Usd
+from pxr import Sdf, Tf, Usd, UsdShade
 
+from maya import cmds
 from parity.config import ProjectConfig, find_config
+from parity.images import ImageReadError
+from parity.ingest import relative_assets
+from parity.materials import (
+    material_bindings,
+    pack_orm,
+    read_material,
+    remove_materials,
+    unreadable_network,
+)
 from parity.publish import PublishSpec, post_process
 from parity.validate import validate
 
@@ -31,7 +45,9 @@ from . import gamedata, rig, shader
 MAYA_FPS = {"game": 15, "film": 24, "pal": 25, "ntsc": 30, "show": 48, "palf": 50, "ntscf": 60}
 
 # Flags newer mayaUSD versions understand; dropped one at a time on older ones.
-OPTIONAL_FLAGS = ("defaultPrim", "unit", "upAxis", "exportComponentTags", "exportMaterialCollections")
+OPTIONAL_FLAGS = ("defaultPrim", "unit", "upAxis", "exportComponentTags", "exportMaterialCollections",
+                  "convertMaterialsTo", "exportRelativeTextures")
+DEFAULT_SHADING_GROUP = "initialShadingGroup"       # lambert1: Maya's "no material"
 
 
 def maya_fps() -> float:
@@ -97,8 +113,8 @@ def export_usd(path: str, selection: bool = True, shot: str | None = None, seque
 
     flags = dict(
         selection=True, exportUVs=True, exportSkels="auto", exportSkin="auto", exportBlendShapes=True,
-        exportColorSets=True, exportDisplayColor=False, defaultMeshScheme="none", shadingMode="none",
-        stripNamespaces=True, mergeTransformAndShape=True, exportInstances=True, staticSingleSample=True,
+        exportColorSets=True, exportDisplayColor=False, defaultMeshScheme="none", shadingMode="useRegistry",
+        convertMaterialsTo=["UsdPreviewSurface"], exportRelativeTextures="absolute", stripNamespaces=True, mergeTransformAndShape=True, exportInstances=True, staticSingleSample=True,
         defaultUSDFormat="usda", defaultPrim=prim_path(roots[0]).name, unit="cm", upAxis="y",
     )
     if animation:
@@ -134,23 +150,69 @@ def maya_source() -> str:
     return f"maya {cmds.about(version=True)} / mayaUSD {usd}"
 
 
-def build_spec(stage, roots, shot, sequence, camera, frame_range, path) -> PublishSpec:
+def _surface_shader(sg: str) -> str | None:
+    return next(iter(cmds.listConnections(f"{sg}.surfaceShader", source=True, destination=False) or []), None)
+
+
+def _shading_groups(roots) -> dict[str, tuple[str, str | None]]:
+    """The name mayaUSD gives each shading group's material (the group's own,
+    or failing that its surface shader's, without namespaces) -> (shading
+    group, surface shader)."""
+    shapes = [s for s in cmds.listRelatives(roots, allDescendents=True, fullPath=True, type="mesh") or []
+              if not cmds.getAttr(f"{s}.intermediateObject")]
+    groups = {sg: _surface_shader(sg) for s in shapes for sg in cmds.listConnections(s, type="shadingEngine") or []}
+    names = {}
+    for use_shader in (False, True):
+        for sg, node in groups.items():
+            name = node if use_shader else sg
+            if name:
+                names.setdefault(Tf.MakeValidIdentifier(name.split(":")[-1]), (sg, node))
+    return names
+
+
+def _material(stage, mat_path: str, node: str | None, texture_root: str, taken: dict, notes: list):
+    """The contract for one material mayaUSD exported: a Parity shader's own
+    values, or for any other Maya material the network mayaUSD wrote for it,
+    read like another tool's (parity ingest) with its ORM texture packed."""
+    if node and shader.is_parity_material(node):
+        return shader.read_material(node, texture_root)
+    name = (node or Sdf.Path(mat_path).name).split(":")[-1]
+    material = UsdShade.Material(stage.GetPrimAtPath(mat_path))
+    pm = read_material(material)
+    if pm is None:
+        notes.append(f"{name}: mayaUSD wrote {unreadable_network(material)} for it, which Parity doesn't read, "
+                     "so it reaches Unreal without a material")
+        return None
+    pm.name = name
+    if pm.orm_sources:
+        try:
+            pack_orm(pm, texture_root, taken=taken)
+        except ImageReadError as exc:
+            notes.append(f"{name}: occlusion/roughness/metallic not packed into ORM ({exc})")
+    notes.extend(f"{name}: {n}" for n in pm.notes)
+    return pm
+
+
+def build_spec(stage, roots, shot, sequence, camera, frame_range, path,
+               exported: dict[str, list[str]]) -> tuple[PublishSpec, list[str]]:
     """Describe the Maya scene for parity.publish: materials, bindings, game
-    data, shot camera and rig, keyed by the prim paths mayaUSD wrote."""
+    data, shot camera and rig, keyed by the prim paths mayaUSD wrote.
+    exported: mayaUSD's materials -> the meshes and GeomSubsets it bound them
+    to (material_bindings). Returns the spec and notes for the artist."""
     spec = PublishSpec(source=maya_source(), shot=shot, sequence=sequence, frame_range=frame_range)
+    notes: list[str] = []
     texture_root = os.path.dirname(os.path.abspath(path))
 
-    meshes = cmds.listRelatives(roots, allDescendents=True, fullPath=True, type="mesh") or []
-    for shape in meshes:
-        if cmds.getAttr(f"{shape}.intermediateObject"):
+    groups, taken = _shading_groups(roots), {}
+    for mat_path, targets in exported.items():
+        name = Sdf.Path(mat_path).name
+        sg, node = groups.get(name, (None, None))
+        if DEFAULT_SHADING_GROUP in (sg, name):
             continue
-        xform = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
-        node = shader.material_for_mesh(shape)
-        if not node or not stage.GetPrimAtPath(prim_path(xform)):
-            continue
-        if node not in spec.materials:
-            spec.materials[node] = shader.read_material(node, texture_root)
-        spec.bindings.append((str(prim_path(xform)), node))
+        pm = _material(stage, mat_path, node, texture_root, taken, notes)
+        if pm is not None:
+            spec.materials[sg or mat_path] = pm
+            spec.bindings += [(t, sg or mat_path) for t in targets]
 
     transforms = (cmds.listRelatives(roots, allDescendents=True, fullPath=True, type="transform") or []) + roots
     for node in transforms:
@@ -168,7 +230,7 @@ def build_spec(stage, roots, shot, sequence, camera, frame_range, path) -> Publi
     if rig.find_sun():
         spec.rig = rig.read_rig()                   # Maya's world: publish turns it into the project's
         spec.rig_up_axis = cmds.upAxis(query=True, axis=True).upper()
-    return spec
+    return spec, notes
 
 
 def _drop_rig_sun(stage) -> None:
@@ -189,8 +251,11 @@ def _post_process(stage, roots, cfg, shot, sequence, camera, frame_range, path):
         default = next((stage.GetPrimAtPath(prim_path(r)) for r in roots if stage.GetPrimAtPath(prim_path(r))), None)
     if default:
         stage.SetDefaultPrim(default)
-    spec = build_spec(stage, roots, shot, sequence, camera, frame_range, path)
+    exported = material_bindings(stage)
+    spec, notes = build_spec(stage, roots, shot, sequence, camera, frame_range, path, exported)
+    remove_materials(stage, exported)              # publish authors every material, the contract's way
     result = post_process(stage, spec, cfg, path)
-    for w in result.warnings:
+    relative_assets(stage.GetRootLayer(), os.path.dirname(os.path.abspath(path)))
+    for w in notes + result.warnings:
         cmds.warning(f"Parity: {w}")
     return result

@@ -102,6 +102,14 @@ def test_the_maya_check_script_imports(isolated_modules):
     assert callable(module.run) and module.main([]) == 2              # no --checks: usage, not a crash
 
 
+def test_the_maya_test_script_imports_and_pytest_runs_every_test(isolated_modules):
+    _stub_maya()
+    sys.path.insert(0, str(ROOT / "maya" / "tests"))
+    module = importlib.import_module("run_maya_tests")
+    from test_maya import TESTS
+    assert [fn.__name__ for fn in module.TESTS] == TESTS
+
+
 def test_the_unreal_check_script_imports(isolated_modules):
     sys.modules["unreal"] = mock.MagicMock()
     sys.path.insert(0, str(ROOT / "unreal" / "tests"))

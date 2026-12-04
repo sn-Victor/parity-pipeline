@@ -220,8 +220,9 @@ def fix_names(stage: Usd.Stage, pattern: str) -> list[str]:
     return renamed
 
 
-def _relative_assets(layer: Sdf.Layer, out_dir: str) -> None:
-    """Flattening makes texture paths absolute; make them relative to out_dir."""
+def relative_assets(layer: Sdf.Layer, out_dir: str) -> None:
+    """Absolute texture paths (a flattened stage's, a packed ORM's, mayaUSD's)
+    made relative to out_dir."""
     def visit(path):
         if not path.IsPropertyPath():
             return
@@ -324,7 +325,7 @@ def ingest_stage(src: Usd.Stage, cfg: ProjectConfig | None = None,
     ensure_st(stage)
     ensure_display_color(stage)
     if out_dir:              # flattening made texture paths absolute (packed ones are too)
-        _relative_assets(stage.GetRootLayer(), out_dir)
+        relative_assets(stage.GetRootLayer(), out_dir)
     # in Parity's conventions now: no tool may take it for the exporter's (Blender's sun units, say) again
     data = stage.GetRootLayer().customLayerData
     data[PROVENANCE_KEY] = f"parity ingest ({exporter[0] if exporter else 'USD'})"
@@ -359,5 +360,5 @@ def convert_with_blender(path: str, out: str, blender: str | None = None, config
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
-__all__ = ["ingest_stage", "convert_with_blender", "blender_executable", "fix_names", "IngestReport", "USD_FORMATS",
-           "BLENDER_FORMATS"]
+__all__ = ["ingest_stage", "convert_with_blender", "blender_executable", "fix_names", "relative_assets", "IngestReport",
+           "USD_FORMATS", "BLENDER_FORMATS"]

@@ -1,8 +1,16 @@
 import pytest
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
 
-from parity.materials import (ParityMaterial, author_material, bind, bound_material,
-                              find_contract_shader, read_material)
+from parity.materials import (
+    ParityMaterial,
+    author_material,
+    bind,
+    bound_material,
+    find_contract_shader,
+    material_bindings,
+    read_material,
+    remove_materials,
+)
 from parity.schema import MATERIAL_INPUTS
 
 
@@ -83,3 +91,45 @@ def test_binding(stage):
     mat = author_material(stage, "/World/M", ParityMaterial("M"))
     bind(mesh.GetPrim(), mat)
     assert bound_material(mesh.GetPrim()).GetPath() == mat.GetPath()
+
+
+def _maya_usd_export(stage):
+    """Laid out the way mayaUSD writes materials (shadingMode useRegistry): one
+    per shading group, named after it, in a scope under the root, bound to the
+    mesh, or to one GeomSubset per shading group for a per-face assignment."""
+    UsdGeom.Scope.Define(stage, "/World/mtl")
+    mats = {}
+    for name in ("blinn1SG", "standardSurface2SG", "initialShadingGroup"):
+        mats[name] = UsdShade.Material.Define(stage, f"/World/mtl/{name}")
+        surface = UsdShade.Shader.Define(stage, f"/World/mtl/{name}/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        mats[name].CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+    cube = UsdGeom.Mesh.Define(stage, "/World/cube")
+    for name, faces in (("blinn1SG", [0, 1]), ("standardSurface2SG", [2, 3, 4, 5])):
+        subset = UsdShade.MaterialBindingAPI(cube).CreateMaterialBindSubset(name, Vt.IntArray(faces))
+        bind(subset.GetPrim(), mats[name])
+    bind(UsdGeom.Mesh.Define(stage, "/World/sphere").GetPrim(), mats["initialShadingGroup"])
+    bind(UsdGeom.Mesh.Define(stage, "/World/plane").GetPrim(), mats["standardSurface2SG"])
+
+
+def test_an_exporters_materials_are_found_where_it_bound_them(stage):
+    _maya_usd_export(stage)
+    assert material_bindings(stage) == {
+        "/World/mtl/blinn1SG": ["/World/cube/blinn1SG"],
+        "/World/mtl/standardSurface2SG": ["/World/cube/standardSurface2SG", "/World/plane"],
+        "/World/mtl/initialShadingGroup": ["/World/sphere"],
+    }
+
+
+def test_removing_an_exporters_materials_unbinds_them_and_keeps_the_face_slots(stage):
+    _maya_usd_export(stage)
+    remove_materials(stage, ["/World/mtl/initialShadingGroup"])
+    assert not stage.GetPrimAtPath("/World/mtl/initialShadingGroup")
+    assert not stage.GetPrimAtPath("/World/sphere").HasRelationship("material:binding")
+    assert bound_material(stage.GetPrimAtPath("/World/plane")).GetPath() == "/World/mtl/standardSurface2SG"
+
+    remove_materials(stage, material_bindings(stage))
+    assert material_bindings(stage) == {}
+    assert not stage.GetPrimAtPath("/World/mtl"), "the scope they left empty goes too"
+    for slot in ("blinn1SG", "standardSurface2SG"):             # publish binds its own materials to these
+        assert stage.GetPrimAtPath(f"/World/cube/{slot}").IsA(UsdGeom.Subset)

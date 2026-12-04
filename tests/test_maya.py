@@ -1,0 +1,42 @@
+"""Run the in-Maya tests (maya/tests/run_maya_tests.py) when Maya is installed:
+PARITY_MAYAPY, or the newest mayapy parity.apps finds.
+
+These prove the Maya side end to end: a scene built with Maya's own materials
+reaches Unreal looking the way Maya shows it.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from parity import apps
+
+ROOT = Path(__file__).resolve().parents[1]
+MAYAPY = apps.find_mayapy()
+
+pytestmark = pytest.mark.skipif(not MAYAPY, reason="Maya not found (set PARITY_MAYAPY)")
+
+
+@pytest.fixture(scope="module")
+def maya_results(tmp_path_factory):
+    out = tmp_path_factory.mktemp("maya")
+    cmd = [MAYAPY, str(ROOT / "maya" / "tests" / "run_maya_tests.py"), "--out", str(out)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env=apps.app_env(),
+                          check=False)
+    results = out / "results.json"
+    if not results.exists():
+        pytest.fail(f"Maya run produced no results:\n{proc.stdout[-4000:]}\n{proc.stderr[-4000:]}")
+    return json.loads(results.read_text(encoding="utf-8"))
+
+
+TESTS = ["maya_materials_reach_unreal_as_maya_shows_them", "parity_materials_keep_their_per_face_assignments"]
+
+
+@pytest.mark.parametrize("name", TESTS)
+def test_in_maya(name, maya_results):
+    result = next((r for r in maya_results["results"] if r["test"] == name), None)
+    assert result is not None, f"{name} did not run"
+    if result["status"] == "SKIP":
+        pytest.skip(f"Maya {maya_results['maya']}: {result['detail']}")
+    assert result["status"] == "PASS", result["detail"]

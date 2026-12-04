@@ -21,7 +21,7 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from pxr import Gf, Sdf, Usd, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 from .images import (
     ChannelSource,
@@ -1025,6 +1025,39 @@ def binding_targets(mesh: Usd.Prim) -> list[Usd.Prim]:
 
 def bind(prim: Usd.Prim, material: UsdShade.Material) -> None:
     UsdShade.MaterialBindingAPI.Apply(prim).Bind(material)
+
+
+_DIRECT_BINDINGS = ("material:binding", "material:binding:full", "material:binding:preview")
+
+
+def material_bindings(stage: Usd.Stage) -> dict[str, list[str]]:
+    """Each material bound directly to a mesh or one of its GeomSubsets -> the
+    paths bound to it, in stage order: what an exporter assigned where."""
+    found: dict[str, list[str]] = {}
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdGeom.Mesh):
+            continue
+        for target in binding_targets(prim):
+            mat = UsdShade.MaterialBindingAPI(target).GetDirectBinding().GetMaterial()
+            if mat:
+                found.setdefault(str(mat.GetPath()), []).append(str(target.GetPath()))
+    return found
+
+
+def remove_materials(stage: Usd.Stage, paths) -> None:
+    """Remove these materials and every direct binding to them; a scope they
+    leave empty goes too."""
+    paths = {Sdf.Path(str(p)) for p in paths}
+    for prim in stage.Traverse():
+        for name in _DIRECT_BINDINGS:
+            rel = prim.GetRelationship(name)
+            if rel and rel.GetTargets() and all(t in paths for t in rel.GetTargets()):
+                prim.RemoveProperty(name)
+    for path in sorted(paths):
+        stage.RemovePrim(path)
+        scope = stage.GetPrimAtPath(path.GetParentPath())
+        if scope and scope.IsA(UsdGeom.Scope) and not scope.GetChildren():
+            stage.RemovePrim(scope.GetPath())
 
 
 def in_shading_network(prim: Usd.Prim) -> bool:
