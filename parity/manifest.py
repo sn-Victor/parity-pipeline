@@ -28,7 +28,7 @@ import math
 import os
 from typing import Any
 
-from pxr import Usd, UsdGeom, UsdLux, UsdShade
+from pxr import Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
 
 from .cameras import bake_shot, is_aimed, shot_camera, stage_units
 from .config import ProjectConfig
@@ -50,9 +50,24 @@ def _rv(v, nd: int = 4) -> list[float]:
     return [_r(x, nd) for x in v]
 
 
-def _sample_time(stage: Usd.Stage) -> Usd.TimeCode:
+def sample_time(stage: Usd.Stage) -> Usd.TimeCode:
+    """The time a manifest reads the stage at: the first frame."""
     # without a frame range, EarliestTime still finds values that only exist as samples
     return Usd.TimeCode(stage.GetStartTimeCode()) if stage.HasAuthoredTimeCodeRange() else Usd.TimeCode.EarliestTime()
+
+
+def skinning_skeleton(prim: Usd.Prim) -> Usd.Prim | None:
+    """The skeleton a mesh is skinned to, when Unreal will make it part of a
+    skeletal mesh: bound to a skeleton (on itself or inherited) under a SkelRoot."""
+    if not prim.IsA(UsdGeom.Mesh):
+        return None
+    parent = prim.GetParent()
+    while parent and not parent.IsPseudoRoot() and not parent.IsA(UsdSkel.Root):
+        parent = parent.GetParent()
+    if not parent or parent.IsPseudoRoot():
+        return None
+    skel = UsdSkel.BindingAPI(prim).GetInheritedSkeleton()
+    return skel.GetPrim() if skel else None
 
 
 def _mesh_entry(prim: Usd.Prim, up: str, mpu: float, time, bound: list) -> dict:
@@ -106,7 +121,7 @@ def _material_entry(mat: UsdShade.Material, cfg: ProjectConfig) -> dict | None:
 def build_manifest(stage: Usd.Stage, config: ProjectConfig | None = None, include_shot: bool = True) -> dict:
     cfg = config or ProjectConfig()
     up, mpu = stage_units(stage)
-    time = _sample_time(stage)
+    time = sample_time(stage)
     cache = UsdGeom.XformCache(time)
     actors: dict[str, dict] = {}
     materials: dict[str, dict] = {}
@@ -134,6 +149,9 @@ def build_manifest(stage: Usd.Stage, config: ProjectConfig | None = None, includ
         if prim.IsA(UsdGeom.Mesh):
             bound = [(t, bound_material(t)) for t in binding_targets(prim)]
             entry["mesh"] = _mesh_entry(prim, up, mpu, time, bound)
+            skeleton = skinning_skeleton(prim)
+            if skeleton:                       # part of that skeleton's skeletal mesh in Unreal
+                entry["mesh"]["skeleton"] = str(skeleton.GetPath())
             for _, mat in bound:
                 if mat and mat.GetPrim().GetName() not in materials:
                     m = _material_entry(mat, cfg)
@@ -229,4 +247,4 @@ def manifest_json(manifest: dict) -> str:
     return json.dumps(manifest, indent=2, sort_keys=True)
 
 
-__all__ = ["build_manifest", "diff_manifests", "manifest_json", "MANIFEST_VERSION"]
+__all__ = ["MANIFEST_VERSION", "build_manifest", "diff_manifests", "manifest_json", "sample_time", "skinning_skeleton"]

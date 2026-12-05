@@ -137,7 +137,7 @@ Checked here:
 
 What still can't come across is reported as a note rather than dropped silently: shading the contract has no slot for (clear coat, sheen, transmission, subsurface, anisotropy, displacement, a tinted specular colour), MaterialX nodes other than the ones above (procedural noise, for instance), MDL materials other than OmniPBR, UV offsets and rotations, different tiling per texture, and lights from Blender versions before 4.5, whose exporter conventions aren't checked.
 
-**In Unreal**, `import_shot` ends by reading the level back (actor transforms, tags, static mesh size and material slots, collision, physics) and comparing it with the file's manifest at `parity match` tolerances. Every difference is logged, and `parity_unreal.verify_level(path)` runs the check on demand. After updating, rebuild the masters once (`parity_unreal.build_masters(force=True)`): they now wire opacity, which masked and translucent materials need.
+**In Unreal**, `import_shot` ends by reading the level back (actor transforms, tags, static mesh size and materials, collision, physics, skinned meshes' materials, and each Material Instance's parent, parameters, textures and blend mode) and comparing it with the file's manifest at `parity match` tolerances. Every difference is logged, and `parity_unreal.verify_level(path)` runs the check on demand. After updating, rebuild the masters once (`parity_unreal.build_masters(force=True)`): they now wire opacity, which masked and translucent materials need.
 
 ---
 
@@ -243,11 +243,11 @@ Each writes `maya_results.json` / `unreal_results.json` into the checks folder, 
 ## What is tested here, and what isn't
 | Part | Status |
 |---|---|
-| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 239 automated tests, run in CI |
+| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 245 automated tests, run in CI |
 | Shader library: GLSL, GLSL ES, HLSL and Blender GLSL compile; GPU output == reference | automated, in CI |
 | Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, FBX / glTF / OBJ / stock-USD / MaterialX ingest, ORM packing from separate maps, stock-export lights, Parity lights through Blender and back, the `parity checks` cases, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof tables). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
 | Maya package | **run inside Maya 2027** (mayaUSD 0.38), headless through `mayapy`. The four `parity checks` cases survive the round trip through Maya (4 of 4). `maya/tests/run_maya_tests.py` (run by `tests/test_maya.py` whenever Maya is installed) exports scenes built the way a Maya artist builds them and checks what Unreal gets: standardSurface, aiStandardSurface, openPBRSurface, lambert and blinn, with textures, roughness packed into ORM, per-face assignments, normal maps through bump2d or aiNormalMap, colours converted from Maya's ACEScg rendering space, and area-light size in both directions. CI can't install Maya, so there the package is import-checked against a stubbed `maya` module. |
-| Unreal package | **run inside Unreal Engine 5.8.4**, headless through `UnrealEditor-Cmd`. The four `parity checks` cases import with `import_shot` and pass the level check (4 of 4): actors and transforms, Parity's material instances on the meshes, the ORM texture's settings, the rig sun, and every light's intensity, size and cone matching the file. CI can't install Unreal, so there the package is import-checked against a stubbed `unreal` module, and `tests/test_no_numpy.py` runs everything the Unreal side calls in `parity` with NumPy unavailable, as it is in Unreal's Python. |
+| Unreal package | **run inside Unreal Engine 5.8.4**, headless through `UnrealEditor-Cmd`. The four `parity checks` cases import with `import_shot` and pass the level check (4 of 4): actors and transforms, Parity's material instances on the meshes, the ORM texture's settings, the rig sun, and every light's intensity, size and cone matching the file. The 41 Khronos glTF sample models, ingested through Blender 5.3, import and pass the same check (41 of 41), skinned, animated, instanced and multi-material ones included. The only differences left are Unreal dropping zero-area triangles when it builds a mesh (196 in MetalRoughSpheresNoTextures, 6 in DirectionalLight), which draw nothing. CI can't install Unreal, so there the package is import-checked against a stubbed `unreal` module, and `tests/test_no_numpy.py` runs everything the Unreal side calls in `parity` with NumPy unavailable, as it is in Unreal's Python. |
 
 Each Unreal-side transform comes from `parity.convert`. It reproduces the axis convention of Unreal's own USD importer and is tested against hundreds of random rotations. A spawned Blueprint or camera therefore lines up with geometry the engine imported itself.
 
@@ -279,7 +279,7 @@ maya/tests/        run_maya_checks.py: the check cases inside Maya (mayapy or th
 blender/addons/parity_blender/
                    props, materials, gamedata, rig, gpu, engine, export, importer, convert, lookdev, ui
 blender/tests/     in-Blender test runner + interactive viewport check
-unreal/Python/     parity_unreal: masters, materials, textures, gameplay, lighting, cinematics, importer, verify, lookdev
+unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev
 unreal/tests/      run_unreal_checks.py: the check cases inside Unreal (editor or UnrealEditor-Cmd)
 docs/DESIGN.md     decisions and trade-offs
 ```

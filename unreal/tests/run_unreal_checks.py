@@ -106,12 +106,13 @@ def _rig_checks(manifest: dict) -> list[str]:
     return problems
 
 
-def _lights_report(manifest: dict) -> dict:
+def _lights_report(manifest: dict, usd: str) -> dict:
     """What Unreal's USD importer made of each light, next to the file's values
     (radiance in nits for area lights, lux for distant ones; the flux a
     Lambertian emitter of that radiance gives is radiance * pi * area)."""
     from parity_unreal.gameplay import ActorIndex
-    index = ActorIndex()
+    from pxr import Usd
+    index = ActorIndex(Usd.Stage.Open(usd))
     report = {}
     for path, a in manifest["actors"].items():
         light = a.get("light")
@@ -153,7 +154,7 @@ def run_case(name: str, usd: str, manifest_path: str, folder: str) -> dict:
     problems += _texture_checks(manifest, folder)
     problems += _rig_checks(manifest)
     return {"status": "PASS" if not problems else "FAIL", "differences": problems,
-            "import": {k: str(v) for k, v in imported.items()}, "lights": _lights_report(manifest)}
+            "import": {k: str(v) for k, v in imported.items()}, "lights": _lights_report(manifest, usd)}
 
 
 def _write(checks_dir: str, results: dict) -> str:

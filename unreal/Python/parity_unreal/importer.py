@@ -30,9 +30,12 @@ def _usd_import(usd_path: str, folder: str, import_sequences: bool):
     options = unreal.UsdStageImportOptions()
     # one actor per prim, as the file has it (game data, transforms and material slots live on prims):
     # left alone, UE 5.8 collapses an Xform and the meshes under it into one static mesh and actor
+    # and one material slot per material or GeomSubset as bound in the file: left alone, slots whose
+    # importer materials look the same are merged, though their Parity materials may differ
     set_props(options, import_actors=True, import_geometry=True, import_skeletal_animations=True,
               import_level_sequences=import_sequences, import_materials=True,
-              prim_path_folder_structure=False, use_prim_kinds_for_collapsing=True, kinds_to_collapse=0)
+              prim_path_folder_structure=False, use_prim_kinds_for_collapsing=True, kinds_to_collapse=0,
+              merge_identical_material_slots=False)
     task = unreal.AssetImportTask()
     # the level import (actors and assets): left to choose, an import task takes the asset-only
     # UsdStageAssetImportFactory (UE 5.8), which brings in no actors whatever the options say
@@ -68,15 +71,18 @@ def import_shot(usd_path: str, dest: str | None = None, force: bool = False,
         result["imported"] = len(_usd_import(usd_path, f"{dest}/Assets", import_sequences=True))
 
         task.enter_progress_frame(1, "Parity materials")
-        instances = {}
+        instances, by_name = {}, {}            # material prim path -> instance (one asset per name)
         for prim in stage.Traverse():
-            if prim.IsA(UsdShade.Material) and prim.GetName() not in instances:
+            if not prim.IsA(UsdShade.Material):
+                continue
+            if prim.GetName() not in by_name:
                 pm = read_material(UsdShade.Material(prim))
-                if pm is not None:
-                    instances[prim.GetName()] = materials.create_instance(
-                        pm, f"{dest}/Materials", f"{dest}/Textures", cfg)
-        result["materials"] = len(instances)
-        result["slots_assigned"] = materials.assign_by_slot_name(f"{dest}/Assets", instances)
+                by_name[prim.GetName()] = materials.create_instance(
+                    pm, f"{dest}/Materials", f"{dest}/Textures", cfg) if pm is not None else None
+            if by_name[prim.GetName()] is not None:
+                instances[str(prim.GetPath())] = by_name[prim.GetName()]
+        result["materials"] = sum(mi is not None for mi in by_name.values())
+        result["slots_assigned"] = materials.assign_materials(stage, instances, gameplay.ActorIndex(stage))
 
         task.enter_progress_frame(1, "Game data")
         result["gameplay"] = gameplay.apply_game_data(stage)

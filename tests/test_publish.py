@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, Vt
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdSkel, Vt
 
 from parity.cli import main
 from parity.config import ProjectConfig
@@ -11,7 +11,7 @@ from parity.gamedata import canonical, read_game_data
 from parity.manifest import build_manifest, diff_manifests
 from parity.materials import ParityMaterial, bound_material, read_material
 from parity.publish import (PublishSpec, ensure_display_color, material_prim_name, post_process,
-                            retype_merged_prims)
+                            retype_merged_prims, settle_time_samples)
 from parity.rebase import Rebase
 from parity.schema import LightingRig
 from parity.validate import validate
@@ -186,6 +186,56 @@ def test_an_exporter_that_knows_the_types_retypes_only_what_holds_data():
     changed = retype_merged_prims(stage, {"/Lamp": "RectLight", "/Crate": "Mesh"})
     assert changed == ["/Lamp: Xform -> RectLight"]
     assert parent.GetPrim().GetTypeName() == "Xform"
+
+
+def test_transforms_written_only_as_samples_get_the_first_frames_value():
+    """Blender writes an animated object's transform as samples alone; Unreal
+    places actors from the value, so publish gives them the first frame's."""
+    stage = Usd.Stage.CreateInMemory()
+    stage.SetStartTimeCode(1)
+    stage.SetEndTimeCode(10)
+    turn = Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0, 0, 1), 90))
+    still = UsdGeom.Xform.Define(stage, "/Still").AddTransformOp()
+    still.Set(turn, 1)
+    still.Set(turn, 10)
+    moving = UsdGeom.Xform.Define(stage, "/Moving")
+    move = moving.AddTranslateOp()
+    move.Set(Gf.Vec3d(1, 0, 0), 1)
+    move.Set(Gf.Vec3d(5, 0, 0), 10)
+    hidden = UsdGeom.Xform.Define(stage, "/Hidden").GetVisibilityAttr()
+    hidden.Set(UsdGeom.Tokens.invisible, 1)
+    own = UsdGeom.Xform.Define(stage, "/Own").AddTranslateOp()
+    own.Set(Gf.Vec3d(7, 0, 0))
+    own.Set(Gf.Vec3d(9, 0, 0), 5)
+
+    changed = settle_time_samples(stage)
+
+    assert still.GetAttr().GetTimeSamples() == [] and still.Get() == turn          # never changes: a value
+    assert move.Get() == Gf.Vec3d(1, 0, 0) and move.GetAttr().GetTimeSamples() == [1, 10]  # still animated
+    assert hidden.Get() == UsdGeom.Tokens.invisible
+    assert own.Get() == Gf.Vec3d(7, 0, 0)                                           # an authored value stays
+    assert len(changed) == 3
+    xf = UsdGeom.Xformable(moving)
+    assert xf.GetLocalTransformation(Usd.TimeCode.Default()) == xf.GetLocalTransformation(1)
+
+
+def test_manifest_names_the_skeleton_a_skinned_mesh_is_drawn_by():
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    root = UsdSkel.Root.Define(stage, "/Char")
+    skel = UsdSkel.Skeleton.Define(stage, "/Char/Skel")
+    skel.CreateJointsAttr(["hip"])
+    skin = UsdGeom.Mesh.Define(stage, "/Char/Body")
+    loose = UsdGeom.Mesh.Define(stage, "/Prop")
+    for mesh in (skin, loose):
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+    UsdSkel.BindingAPI.Apply(root.GetPrim()).CreateSkeletonRel().SetTargets([skel.GetPath()])
+    UsdSkel.BindingAPI.Apply(skin.GetPrim())
+    actors = build_manifest(stage)["actors"]
+    assert actors["/Char/Body"]["mesh"]["skeleton"] == "/Char/Skel"   # inherited from the SkelRoot
+    assert "skeleton" not in actors["/Prop"]["mesh"]
 
 
 def test_manifest_catches_a_root_conversion_transform():

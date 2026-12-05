@@ -21,7 +21,7 @@ MAYA_MODULES = ["parity_maya", "parity_maya.shader", "parity_maya.rig", "parity_
 UNREAL_MODULES = ["parity_unreal", "parity_unreal.compat", "parity_unreal.textures", "parity_unreal.masters",
                   "parity_unreal.materials", "parity_unreal.gameplay", "parity_unreal.lighting",
                   "parity_unreal.cinematics", "parity_unreal.importer", "parity_unreal.lookdev",
-                  "parity_unreal.verify", "parity_unreal.menu"]
+                  "parity_unreal.verify", "parity_unreal.menu", "parity_unreal.matching"]
 
 
 BLENDER_MODULES = ["parity_blender", "parity_blender.props", "parity_blender.gamedata", "parity_blender.materials",
@@ -185,3 +185,49 @@ def test_unreal_level_check_compares_what_the_level_can_hold(sample_dir, isolate
     path = next(p for p, a in level["actors"].items() if "bounds_cm" in a)
     level["actors"][path]["scale"] = [100.0, 100.0, 100.0]        # ...and one with a scaled actor
     assert any("scale" in d for d in diff_manifests(view, level))
+
+
+def _matching():
+    sys.modules["unreal"] = mock.MagicMock()
+    sys.path.insert(0, str(ROOT / "unreal" / "Python"))
+    return importlib.import_module("parity_unreal.matching")
+
+
+def test_unreal_names_are_hints_fname_renumbers_numbered_prims(isolated_modules):
+    m = _matching()
+    assert m.name_score("Box", "Box") == 3
+    assert m.name_score("Box_0", "Box") == 2
+    assert m.name_score("Node_1", "Node_0") == 1               # FName took _0 for an instance number
+    assert m.name_score("Mesh_0_018_0", "Mesh_0_018") == 2     # a leading zero isn't a number to FName
+    assert m.name_score("Mesh_0_3", "Mesh_0_018") == 0
+    assert m.name_score("Lantern", "LanternPole") == 0
+
+
+def test_renumbered_prims_are_paired_with_their_components_by_place(isolated_modules):
+    """SimpleInstancing in UE 5.8: Mesh_0_100 ... Mesh_0_124 come out as
+    Mesh_0_0 ... Mesh_0_24 in creation order and Mesh_0 as Mesh_1, so the
+    names alone pair them wrongly."""
+    import random
+    m = _matching()
+    wanted = [m.Wanted("/Node_0/Mesh_0", "static", (0.0, 0.0, 0.0))]
+    wanted += [m.Wanted(f"/Node_0/Mesh_0_{100 + i}", "static", (10.0 * (i + 1), 0.0, 0.0)) for i in range(25)]
+    order = list(range(25))
+    random.Random(1).shuffle(order)
+    cands = [m.Candidate("Mesh_0's", "Mesh_1", "static", (0.0, 0.0, 0.0))]
+    cands += [m.Candidate(f"Mesh_0_{100 + i}'s", f"Mesh_0_{k}", "static", (10.0 * (i + 1), 0.0, 0.0))
+              for k, i in enumerate(order)]
+    got = m.assign(wanted, cands)
+    assert got == {w.path: f"{w.name}'s" for w in wanted}
+
+
+def test_a_group_is_never_given_a_mesh_and_the_asset_record_beats_the_name(isolated_modules):
+    m = _matching()
+    wanted = [m.Wanted("/Lamp", "scene", (0.0, 0.0, 0.0)), m.Wanted("/Lamp/Lamp", "static", (0.0, 0.0, 0.0)),
+              m.Wanted("/A/Quad", "static", (0.0, 0.0, 0.0)), m.Wanted("/B/Quad", "static", (50.0, 0.0, 0.0))]
+    cands = [m.Candidate("mesh", "Lamp_0", "static"), m.Candidate("group", "Lamp_1", "scene"),
+             # identical quads share one asset that records both prims; B's sits where A should be
+             m.Candidate("quadB", "Quad_0", "static", (50.0, 0.0, 0.0), source_prims=frozenset({"/A/Quad", "/B/Quad"})),
+             m.Candidate("quadA", "Quad_1", "static", (0.0, 0.0, 0.0), source_prims=frozenset({"/A/Quad", "/B/Quad"})),
+             m.Candidate("stray", "Quad", "static", (0.0, 0.0, 0.0))]          # same name, made from neither
+    got = m.assign(wanted, cands)
+    assert got == {"/Lamp": "group", "/Lamp/Lamp": "mesh", "/A/Quad": "quadA", "/B/Quad": "quadB"}

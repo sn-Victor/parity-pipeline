@@ -213,6 +213,36 @@ def ensure_display_color(stage: Usd.Stage) -> list[str]:
     return changed
 
 
+def settle_time_samples(stage: Usd.Stage) -> list[str]:
+    """Give transforms and visibility that exist only as animation samples a
+    value of their own, the first frame's. Blender's exporter writes an
+    animated object's transform (an armature's too) as samples alone, and
+    Unreal's importer places actors from the value: without one the level
+    shows the object untransformed, and only the Level Sequence moves it.
+    Samples that never change become just the value. Returns what changed."""
+    first = Usd.TimeCode(stage.GetStartTimeCode()) if stage.HasAuthoredTimeCodeRange() else None
+    changed = []
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdGeom.Imageable):
+            continue
+        for attr in prim.GetAttributes():
+            name = attr.GetName()
+            if not (name.startswith("xformOp:") or name == UsdGeom.Tokens.visibility):
+                continue
+            times = attr.GetTimeSamples()
+            if not times or attr.GetResolveInfo(Usd.TimeCode.Default()).GetSource() == Usd.ResolveInfoSourceDefault:
+                continue
+            values = [attr.Get(t) for t in times]
+            if all(v == values[0] for v in values[1:]):
+                attr.Clear()
+                attr.Set(values[0])
+                changed.append(f"{attr.GetPath()}: constant samples -> value")
+            else:
+                attr.Set(attr.Get(first if first is not None else times[0]))
+                changed.append(f"{attr.GetPath()}: value from the first frame")
+    return changed
+
+
 def is_static_group(prim: Usd.Prim) -> bool:
     """An untransformed Xform/Scope: children authored under it keep their world values."""
     if prim.GetTypeName() not in ("Xform", "Scope", ""):
@@ -239,6 +269,7 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
     if spec.frame_range:
         stage.SetStartTimeCode(spec.frame_range[0])
         stage.SetEndTimeCode(spec.frame_range[1])
+    settle_time_samples(stage)
     ensure_st(stage)
     ensure_display_color(stage)
 
@@ -318,5 +349,5 @@ def post_process(stage: Usd.Stage, spec: PublishSpec, config: ProjectConfig,
     return result
 
 
-__all__ = ["PublishSpec", "PublishResult", "post_process", "material_prim_name", "is_static_group", "ensure_st",
-           "ensure_display_color", "retype_merged_prims", "PROVENANCE_KEY"]
+__all__ = ["PROVENANCE_KEY", "PublishResult", "PublishSpec", "ensure_display_color", "ensure_st", "is_static_group",
+           "material_prim_name", "post_process", "retype_merged_prims", "settle_time_samples"]

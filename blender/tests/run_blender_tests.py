@@ -331,7 +331,28 @@ def principled_materials_convert_to_the_contract():
     materials.convert_to_parity(mat)
     assert mat.parity.enabled and abs(mat.parity.roughness - 0.25) < 1e-6
     assert mat.parity.baseColorTexture == image
-    return "Principled values and textures become the contract (and Parity materials on request)"
+    # an alpha test as the glTF importer writes alphaMode MASK (Blender 4.2+): Alpha = 1 - (alpha < 0.25)
+    clip = bpy.data.materials.new("M_Clip")
+    try:
+        clip.use_nodes = True
+    except (AttributeError, TypeError):
+        pass
+    nodes, links = clip.node_tree.nodes, clip.node_tree.links
+    bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.image = image
+    less, one_minus = nodes.new("ShaderNodeMath"), nodes.new("ShaderNodeMath")
+    less.operation, one_minus.operation = "LESS_THAN", "SUBTRACT"
+    less.inputs[1].default_value, one_minus.inputs[0].default_value = 0.25, 1.0
+    links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    links.new(tex.outputs["Alpha"], less.inputs[0])
+    links.new(less.outputs[0], one_minus.inputs[1])
+    links.new(one_minus.outputs[0], bsdf.inputs["Alpha"])
+    pm = materials.read_material(clip, textures=False)
+    assert pm.get("opacityMode") == "masked" and abs(pm.get("opacityMaskClip") - 0.25) < 1e-6, pm.values
+    links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])          # plain alpha: blended
+    assert materials.read_material(clip, textures=False).get("opacityMode") == "translucent"
+    return "Principled values and textures become the contract (and Parity materials on request); alpha tests mask"
 
 
 def build_format_scene():

@@ -325,6 +325,27 @@ def _tiling(tex_node) -> tuple[float, float] | None:
     return None
 
 
+def _math(node, op: str) -> bool:
+    return node.type == "MATH" and node.operation == op and not node.use_clamp
+
+
+def alpha_clip(socket) -> float | None:
+    """The cutoff when Alpha is an alpha test: 1 - (alpha < c), which is how the
+    glTF importer writes alphaMode MASK since Blender 4.2 removed the Clip
+    blend mode, or alpha > c. None for any other Alpha."""
+    if socket is None or not socket.is_linked:
+        return None
+    node = socket.links[0].from_node
+    if _math(node, "SUBTRACT") and not node.inputs[0].is_linked and abs(node.inputs[0].default_value - 1.0) < 1e-6 \
+            and node.inputs[1].is_linked:
+        node, test = node.inputs[1].links[0].from_node, "LESS_THAN"
+    else:
+        test = "GREATER_THAN"
+    if _math(node, test) and node.inputs[0].is_linked and not node.inputs[1].is_linked:
+        return float(node.inputs[1].default_value)
+    return None
+
+
 def from_principled(mat, texture_root: str | None = None, textures: bool = True) -> dict:
     bsdf = _principled(mat)
     if bsdf is None:
@@ -383,7 +404,11 @@ def from_principled(mat, texture_root: str | None = None, textures: bool = True)
     alpha = inp.get("Alpha")
     if alpha is not None and (alpha.is_linked or alpha.default_value < 1.0):
         values["opacity"] = float(alpha.default_value) if not alpha.is_linked else 1.0
-        values["opacityMode"] = "masked" if getattr(mat, "blend_method", "") == "CLIP" else "translucent"
+        clip = alpha_clip(alpha)
+        if clip is not None:
+            values["opacityMode"], values["opacityMaskClip"] = "masked", clip
+        else:
+            values["opacityMode"] = "masked" if getattr(mat, "blend_method", "") == "CLIP" else "translucent"
     for key, value in list(values.items()):          # keep inside the contract's ranges
         spec = MATERIAL_INPUTS_BY_NAME[key]
         if isinstance(value, float) and spec.lo is not None:
