@@ -102,15 +102,29 @@ def set_value(node: str, key: str, value) -> None:
     elif not cmds.attributeQuery(key, node=node, exists=True):
         _store_extra(node, key, value)   # contract inputs the viewport doesn't need
     elif isinstance(value, (tuple, list)):
-        cmds.setAttr(f"{node}.{key}", *value, type="double3" if len(value) == 3 else "double2")
+        cmds.setAttr(f"{node}.{key}", *value)          # a float compound, made by GLSLShader or by us
     else:
         cmds.setAttr(f"{node}.{key}", value)
 
 
 def _set_texture(node, key, path):
-    """GLSLShader texture uniforms are string attributes holding a file path
-    (or connected from a file node)."""
-    cmds.setAttr(f"{node}.{key}", path or "", type="string")
+    """A texture uniform: a string attribute holding the file path where
+    ensure_uniform_attrs made it, or, under the OpenGL core profile, a colour
+    attribute GLSLShader samples from a connected file node."""
+    attr = f"{node}.{key}"
+    if cmds.getAttr(attr, type=True) == "string":
+        cmds.setAttr(attr, path or "", type="string")
+    else:
+        files = [s for s in cmds.listConnections(attr, source=True, destination=False) or []
+                 if cmds.nodeType(s) == "file"]
+        if path and not files:
+            files = [cmds.shadingNode("file", asTexture=True, name=f"{node}_{key}")]
+            cmds.connectAttr(f"{files[0]}.outColor", attr, force=True)
+        for f in files:
+            # the shader decodes sRGB itself, so the file node passes the texels through
+            cmds.setAttr(f"{f}.ignoreColorSpaceFileRules", True)
+            cmds.setAttr(f"{f}.colorSpace", "Raw", type="string")
+            cmds.setAttr(f"{f}.fileTextureName", path or "", type="string")
     cmds.setAttr(f"{node}.{USE_FLAGS[key]}", 1.0 if path else 0.0)
 
 

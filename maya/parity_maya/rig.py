@@ -91,16 +91,27 @@ def read_rig() -> LightingRig:
     return rig
 
 
+def set_direction(node: str, attr: str, direction) -> None:
+    """A direction uniform. Under the OpenGL core profile GLSLShader makes a
+    vec3 named *Direction a light-direction matrix and passes the shader its
+    negated Z row; elsewhere it is the float compound ensure_uniform_attrs made."""
+    if cmds.getAttr(f"{node}.{attr}", type=True) == "matrix":
+        x, y, z = direction
+        cmds.setAttr(f"{node}.{attr}", [1, 0, 0, 0, 0, 1, 0, 0, -x, -y, -z, 0, 0, 0, 0, 1], type="matrix")
+    else:
+        cmds.setAttr(f"{node}.{attr}", *direction)
+
+
 def push_rig_to(node: str, rig: LightingRig | None = None) -> None:
     rig = rig or read_rig()
-    cmds.setAttr(f"{node}.sunDirection", *rig.sun_direction, type="double3")
-    cmds.setAttr(f"{node}.sunColor", *rig.sun_color, type="double3")
+    set_direction(node, "sunDirection", rig.sun_direction)
+    cmds.setAttr(f"{node}.sunColor", *rig.sun_color)
     cmds.setAttr(f"{node}.sunIntensity", rig.sun_intensity)
-    cmds.setAttr(f"{node}.skyColor", *rig.sky_color, type="double3")
-    cmds.setAttr(f"{node}.groundColor", *rig.ground_color, type="double3")
+    cmds.setAttr(f"{node}.skyColor", *rig.sky_color)
+    cmds.setAttr(f"{node}.groundColor", *rig.ground_color)
     cmds.setAttr(f"{node}.exposure", rig.exposure)
     up = cmds.upAxis(query=True, axis=True)
-    cmds.setAttr(f"{node}.worldUp", 0.0, 1.0 if up == "y" else 0.0, 1.0 if up == "z" else 0.0, type="double3")
+    cmds.setAttr(f"{node}.worldUp", 0.0, 1.0 if up == "y" else 0.0, 1.0 if up == "z" else 0.0)
 
 
 def sync(*_args) -> None:

@@ -18,12 +18,19 @@ MAYAPY = apps.find_mayapy()
 pytestmark = pytest.mark.skipif(not MAYAPY, reason="Maya not found (set PARITY_MAYAPY)")
 
 
-@pytest.fixture(scope="module")
-def maya_results(tmp_path_factory):
-    out = tmp_path_factory.mktemp("maya")
+# Maya runs .ogsfx shaders only under the OpenGL core profile, the mode an artist's
+# viewport needs; there GLSLShader makes the uniform attributes itself (a *Direction
+# vec3 becomes a light matrix, a texture a colour attribute a file node drives).
+# Headless, with no Viewport 2.0, the Parity shader makes them. Both must work.
+DEVICES = {"default": {}, "core-profile": {"MAYA_VP2_DEVICE_OVERRIDE": "VirtualDeviceGLCore"}}
+
+
+@pytest.fixture(scope="module", params=list(DEVICES))
+def maya_results(request, tmp_path_factory):
+    out = tmp_path_factory.mktemp(f"maya-{request.param}")
     cmd = [MAYAPY, str(ROOT / "maya" / "tests" / "run_maya_tests.py"), "--out", str(out)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, env=apps.app_env(),
-                          check=False)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800,
+                          env=apps.app_env(DEVICES[request.param]), check=False)
     results = out / "results.json"
     if not results.exists():
         pytest.fail(f"Maya run produced no results:\n{proc.stdout[-4000:]}\n{proc.stderr[-4000:]}")

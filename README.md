@@ -206,7 +206,7 @@ pytest
 ## Maya setup (2023+; tested on Maya 2027 with mayaUSD 0.38)
 1. Maya 2023+ with the `mayaUsdPlugin` and `glslShader` plugins.
 2. Put `maya/parity.mod` on `MAYA_MODULE_PATH` (it adds `maya/` and the repo root to `PYTHONPATH`), and append `maya/userSetup.py` to yours. A **Parity** menu appears.
-3. **Create Lighting Rig**, then **Create Parity Material on Selection**. Work in Viewport 2.0 with colour management set to Raw for these shaders (they output display-ready sRGB).
+3. **Create Lighting Rig**, then **Create Parity Material on Selection**. Work in Viewport 2.0 on the **OpenGL - Core Profile** rendering engine (*Preferences › Display*; Maya runs `.ogsfx` shaders only there, not on DirectX 11), with colour management set to Raw for these shaders (they output display-ready sRGB). The in-Maya tests run both on that profile and headless (`tests/test_maya.py`).
 4. Tag objects in **Game Data…** and use **Export Selection to USD…**, which runs the validator and writes `<file>.parity.html`.
 5. **Import Parity USD…** brings in files from Blender (or anywhere) with their materials, game data, rig and shot.
 6. Exporting Maya's own materials packs their occlusion/roughness/metallic maps into one ORM texture, which needs Pillow in Maya's Python: `mayapy -m pip install --user pillow`. Maya 2027 ships NumPy; older versions also need `numpy` (look-dev checks need both).
