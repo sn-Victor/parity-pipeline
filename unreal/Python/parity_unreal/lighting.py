@@ -1,19 +1,28 @@
 """The shared lighting rig in Unreal: MPC_ParityLighting (drives the stylized
-master), a directional light (drives the lit master) and manual exposure."""
+master), a directional light and a sky light (drive the lit master), and
+manual exposure.
+
+The sky light's cubemap is the rig's SkyColor above the horizon and
+GroundColor below. That environment's irradiance is exactly the hemi(N)
+ambient the DCC viewports and the stylized master use, so a Lit material's
+shadow side gets the same ambient in the level as in Maya or Blender."""
 from __future__ import annotations
 
 import math
+import os
 
 import unreal
 from pxr import Usd, UsdGeom
 
 from parity.config import ProjectConfig
 from parity.convert import convert_direction
+from parity.hdr import hemisphere_name, write_hemisphere_hdr
 from parity.lighting import read_rig
 
-from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, linear_color, log, set_props
+from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, asset_tools, linear_color, log, set_props, warn
 
 SUN_LABEL = "Parity_Sun"
+SKY_LABEL = "Parity_Sky"
 PPV_LABEL = "Parity_Exposure"
 
 
@@ -45,6 +54,38 @@ def set_mpc_values(mpc, rig, to_light) -> None:
                     "SkyColor": rig.sky_color, "GroundColor": rig.ground_color}.items():
         MATERIAL_LIBRARY.set_vector_parameter_value(_world(), mpc, name, linear_color(v))
     MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, "SunIntensity", rig.sun_intensity)
+
+
+def hemisphere_cubemap(rig, cfg: ProjectConfig | None = None):
+    """The rig's sky/ground hemisphere as a TextureCube, next to the lighting
+    collection. Written as a long-lat HDR and imported (UE 5.8's captured-scene
+    sky light captured nothing from a sky dome); named after its colours, so it
+    is imported once per rig."""
+    cfg = cfg or ProjectConfig()
+    folder = cfg.lighting_mpc.rsplit("/", 1)[0]
+    name = hemisphere_name(rig.sky_color, rig.ground_color)
+    cube = EAL.load_asset(f"{folder}/{name}") if EAL.does_asset_exist(f"{folder}/{name}") else None
+    if isinstance(cube, unreal.TextureCube):
+        return cube
+    out = os.path.join(unreal.Paths.project_saved_dir(), "Parity")
+    os.makedirs(out, exist_ok=True)
+    hdr = write_hemisphere_hdr(os.path.join(out, f"{name}.hdr"), rig.sky_color, rig.ground_color)
+    task = unreal.AssetImportTask()
+    set_props(task, filename=str(hdr), destination_path=folder, automated=True, replace_existing=True, save=True)
+    asset_tools().import_asset_tasks([task])
+    cube = EAL.load_asset(f"{folder}/{name}")
+    if not isinstance(cube, unreal.TextureCube):
+        raise RuntimeError(f"importing {hdr} gave {cube}, not a TextureCube")
+    return cube
+
+
+def set_sky(comp, rig, cfg: ProjectConfig | None = None) -> None:
+    """A sky light component lights with the rig's hemisphere."""
+    comp.set_mobility(unreal.ComponentMobility.MOVABLE)
+    set_props(comp, source_type=unreal.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP, lower_hemisphere_is_black=False,
+              real_time_capture=False, intensity=1.0)
+    comp.set_cubemap(hemisphere_cubemap(rig, cfg))
+    comp.recapture_sky()
 
 
 def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
@@ -85,5 +126,13 @@ def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
               override_auto_exposure_apply_physical_camera_exposure=True,
               auto_exposure_apply_physical_camera_exposure=False)
     set_props(ppv, settings=s)
-    log(f"rig applied: sun {to_light}, intensity {rig.sun_intensity}, exposure {rig.exposure} EV")
+
+    sky = _find_or_spawn(unreal.SkyLight, SKY_LABEL)
+    set_sky(sky.get_component_by_class(unreal.SkyLightComponent), rig, cfg)
+    others = [a.get_actor_label() for a in actor_subsystem().get_all_level_actors()
+              if isinstance(a, unreal.SkyLight) and a.get_actor_label() != SKY_LABEL]
+    if others:
+        warn(f"the level has its own sky light ({', '.join(others)}) next to {SKY_LABEL}: Unreal uses one")
+    log(f"rig applied: sun {to_light}, intensity {rig.sun_intensity}, sky {rig.sky_color} / ground "
+        f"{rig.ground_color}, exposure {rig.exposure} EV")
     return {"sun_direction_ue": to_light, "intensity": rig.sun_intensity}

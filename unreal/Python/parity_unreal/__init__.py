@@ -12,7 +12,7 @@ Modules
   masters     build M_Parity_Lit / M_Parity_Stylized / MPC_ParityLighting from the shared shader
   materials   Parity contract -> textures + Material Instances
   gameplay    game:* -> collision, Nanite, LOD groups, tags, physics, Blueprints, spawn points
-  lighting    rig -> MPC + directional light + manual exposure
+  lighting    rig -> MPC + directional light + sky light (the rig's hemisphere) + manual exposure
   cinematics  shot camera -> Level Sequence (Cine Camera, lens, focus, camera cut), master sequence
   importer    the end-to-end shot import
   verify      check the level against the file's manifest (run at the end of every import)

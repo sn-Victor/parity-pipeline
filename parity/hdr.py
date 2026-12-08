@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import array
+import hashlib
 import math
 import sys
 from collections.abc import Sequence
@@ -79,4 +80,11 @@ def write_hemisphere_hdr(path: str | Path, sky, ground, width: int = 512) -> Pat
     return path
 
 
-__all__ = ["from_rgbe", "read_pfm", "rgbe", "write_hemisphere_hdr", "write_pfm"]
+def hemisphere_name(sky, ground, prefix: str = "T_ParityHemisphere") -> str:
+    """The asset name of a rig's hemisphere cubemap: the colours decide it, so
+    shots with different rigs keep their own and the same rig reuses one."""
+    key = ",".join(f"{c:.4f}" for c in (*sky, *ground))
+    return f"{prefix}_{hashlib.sha1(key.encode('ascii')).hexdigest()[:8]}"
+
+
+__all__ = ["from_rgbe", "hemisphere_name", "read_pfm", "rgbe", "write_hemisphere_hdr", "write_pfm"]

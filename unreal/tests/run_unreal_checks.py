@@ -103,6 +103,28 @@ def _rig_checks(manifest: dict) -> list[str]:
                                             rel_tol=1e-3):
         problems.append(f"Parity_Sun angle {comp.get_editor_property('light_source_angle')} != "
                         f"{sun['light']['angle']}")
+    return problems + _sky_checks(lighting)
+
+
+def _sky_checks(lighting: dict) -> list[str]:
+    """The rig's hemisphere becomes a sky light whose cubemap is the rig's sky
+    over its ground (the asset is named after the two colours)."""
+    from parity.hdr import hemisphere_name
+    actor = next((a for a in _actors() if a.get_actor_label() == "Parity_Sky"), None)
+    if actor is None:
+        return ["no Parity_Sky sky light"]
+    comp = actor.get_component_by_class(unreal.SkyLightComponent)
+    problems = []
+    cube = comp.get_editor_property("cubemap")
+    want = hemisphere_name(lighting["skyColor"], lighting["groundColor"])
+    if cube is None or cube.get_name() != want:
+        problems.append(f"Parity_Sky cubemap {cube.get_name() if cube else None} != {want}")
+    if comp.get_editor_property("source_type") != unreal.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP:
+        problems.append(f"Parity_Sky source {comp.get_editor_property('source_type')} isn't its cubemap")
+    if comp.get_editor_property("lower_hemisphere_is_black"):
+        problems.append("Parity_Sky blacks out the ground half of the rig")
+    if not math.isclose(comp.get_editor_property("intensity"), 1.0, rel_tol=1e-6):
+        problems.append(f"Parity_Sky intensity {comp.get_editor_property('intensity')} != 1")
     return problems
 
 

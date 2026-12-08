@@ -67,3 +67,15 @@ def test_a_sky_ground_hemisphere_has_the_irradiance_of_hemi(tilt):
     radiance = np.where((dirs @ up)[:, None] > 0, sky, ground)
     e_over_pi = radiance.mean(0)                       # cosine-weighted mean = E / pi
     assert e_over_pi == pytest.approx(brdf.hemi(n, up, sky, ground), abs=2e-3)
+
+
+def test_a_rigs_hemisphere_cubemap_is_named_after_its_colours():
+    from parity.hdr import hemisphere_name
+    from parity.manifest import _rv
+    from parity.schema import LightingRig
+    rig = LightingRig()
+    name = hemisphere_name(rig.sky_color, rig.ground_color)
+    assert name.startswith("T_ParityHemisphere_") and len(name) == len("T_ParityHemisphere_") + 8
+    # the Unreal check rebuilds the name from the manifest's rounded colours
+    assert hemisphere_name(_rv(rig.sky_color), _rv(rig.ground_color)) == name
+    assert hemisphere_name((0.4, 0.45, 0.65), rig.ground_color) != name

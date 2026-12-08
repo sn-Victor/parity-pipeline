@@ -3,10 +3,9 @@
 The scene is parity.shading.reference's: a sphere filling an orthographic view,
 seen down the camera axis, lit by the rig. The sun is a directional light and
 the rig's hemisphere is a sky light with a cubemap that is SkyColor above the
-horizon and GroundColor below: that environment has exactly the irradiance the
-shading library's hemi(N) term gives. (UE 5.8's captured-scene sky light
-captured nothing from a sky dome here, so the cubemap is written as a long-lat
-HDR and imported.) The scene is built far above the level, and the ball and
+horizon and GroundColor below (parity_unreal.lighting.set_sky, the same sky
+an imported shot gets): that environment has exactly the irradiance the
+shading library's hemi(N) term gives. The scene is built far above the level, and the ball and
 the sun use their own lighting channel, so the level's lights don't reach the
 ball (its sky lights still would: they have no channels).
 
@@ -39,16 +38,15 @@ import unreal
 
 from parity.config import ProjectConfig
 from parity.convert import convert_direction
-from parity.hdr import write_hemisphere_hdr, write_pfm
+from parity.hdr import write_pfm
 from parity.schema import LightingRig
 
-from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, asset_tools, linear_color, log, set_props, warn
-from .lighting import set_mpc_values, sun_rotation
+from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, linear_color, log, set_props, warn
+from .lighting import set_mpc_values, set_sky, sun_rotation
 
 ORIGIN = unreal.Vector(0.0, 0.0, 100000.0)   # 1 km above the level
 BALL_RADIUS = 50.0                           # cm; the orthographic view is one ball wide
 CAMERA_DISTANCE = 5000.0
-HEMISPHERE = "T_ParityHemisphere"
 _BALL = {}
 
 
@@ -95,21 +93,6 @@ def ball_mesh(rings: int = 128, segments: int = 256):
     mesh.build_from_static_mesh_descriptions([desc], False, False)   # a full build computes the normals
     _BALL[key] = mesh
     return mesh
-
-
-def hemisphere_cubemap(rig: LightingRig, cfg: ProjectConfig):
-    """The rig's sky/ground hemisphere as a TextureCube (re-imported each time,
-    so it follows the rig)."""
-    folder = cfg.lighting_mpc.rsplit("/", 1)[0]
-    hdr = write_hemisphere_hdr(os.path.join(unreal.Paths.project_saved_dir(), f"{HEMISPHERE}.hdr"),
-                               rig.sky_color, rig.ground_color)
-    task = unreal.AssetImportTask()
-    set_props(task, filename=hdr, destination_path=folder, automated=True, replace_existing=True, save=True)
-    asset_tools().import_asset_tasks([task])
-    cube = EAL.load_asset(f"{folder}/{HEMISPHERE}")
-    if not isinstance(cube, unreal.TextureCube):
-        raise RuntimeError(f"importing {hdr} gave {cube}, not a TextureCube")
-    return cube
 
 
 def _channel(comp) -> None:
@@ -174,10 +157,7 @@ class LookdevScene:
 
         sky = self._spawn(unreal.SkyLight, ORIGIN)
         self.sky = sky.get_component_by_class(unreal.SkyLightComponent)
-        self.sky.set_mobility(unreal.ComponentMobility.MOVABLE)
-        set_props(self.sky, source_type=unreal.SkyLightSourceType.SLS_SPECIFIED_CUBEMAP,
-                  lower_hemisphere_is_black=False, real_time_capture=False, intensity=1.0)
-        self.sky.set_cubemap(hemisphere_cubemap(rig, self.cfg))
+        set_sky(self.sky, rig, self.cfg)
         self.sky.set_cast_shadows(False)
 
         ball = self._spawn(unreal.StaticMeshActor, ORIGIN)
@@ -283,4 +263,4 @@ def capture_material(mi_path: str, out_dir: str | None = None, size: int = 256) 
     return out_dir
 
 
-__all__ = ["LookdevScene", "ball_mesh", "capture_material", "capture_materials", "hemisphere_cubemap"]
+__all__ = ["LookdevScene", "ball_mesh", "capture_material", "capture_materials"]
