@@ -19,7 +19,7 @@ import os
 from maya import cmds
 from pxr import Usd, UsdGeom
 
-from parity.cameras import shot_camera
+from parity.cameras import shot_camera, unwrap_degrees
 from parity.gamedata import read_game_data
 from parity.lighting import find_sun, read_rig
 from parity.materials import binding_targets, bound_material, read_material
@@ -68,6 +68,22 @@ def _assign(pm_node: str, prim: Usd.Prim) -> None:
             cmds.sets(node, edit=True, forceElement=sg)
 
 
+def unwrap_rotation_curves(curves) -> int:
+    """mayaUSD keys a rotation it decomposes from the matrix in 0..360, so a
+    door keyed 0 -> -95 degrees comes in as 0 -> 265 and swings the long way
+    round (it ends where it should, so a still frame can't tell). Each key is
+    moved by whole turns to within 180 degrees of the one before, as the camera
+    bake does. Returns the keys moved."""
+    moved = 0
+    for curve in curves:
+        values = cmds.keyframe(curve, query=True, valueChange=True) or []
+        for i, (old, new) in enumerate(zip(values, unwrap_degrees(values))):
+            if abs(old - new) > 1e-6:
+                cmds.keyframe(curve, edit=True, index=(i, i), absolute=True, valueChange=new)
+                moved += 1
+    return moved
+
+
 def import_usd(path: str) -> dict:
     cmds.loadPlugin("mayaUsdPlugin", quiet=True)
     path = os.path.abspath(path)
@@ -75,10 +91,12 @@ def import_usd(path: str) -> dict:
     if src is None:
         raise RuntimeError(f"cannot open {path}")
     up = cmds.upAxis(query=True, axis=True).upper()
+    curves_before = set(cmds.ls(type="animCurveTA") or [])
     with rebased_file(src, path, up, 0.01) as (maya_stage, tmp):
         cmds.mayaUSDImport(file=tmp, primPath="/", readAnimData=True, shadingMode=[["none", "default"]])
+    unwrapped = unwrap_rotation_curves([c for c in cmds.ls(type="animCurveTA") or [] if c not in curves_before])
     lights.scale_from_size(maya_stage, _node)          # mayaUSD drops a rect light's width and height
-    result = {"materials": 0, "tagged": 0, "rig": False, "unmatched": []}
+    result = {"materials": 0, "tagged": 0, "rig": False, "unmatched": [], "rotation_keys_unwrapped": unwrapped}
 
     # materials: one Parity shader per contract, assigned where the USD binds it
     created = {}                    # material path -> shader node (None: not a contract material)

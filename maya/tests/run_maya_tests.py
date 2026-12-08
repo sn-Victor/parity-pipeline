@@ -347,6 +347,40 @@ def colours_in_a_rec709_scene_reach_unreal_unchanged():
 
 
 @test
+def rotation_keys_turn_the_way_the_file_does():
+    """A hinge keyed 0 -> -95 degrees in the file: mayaUSD keys it 0 -> 265
+    (the same pose) and Maya swung the door the long way round; halfway it must
+    be at -47.5, as USD's linear interpolation and Unreal have it."""
+    from pxr import Gf, UsdGeom
+
+    from parity_maya import importer
+    fresh_scene()
+    path = os.path.join(OUT, "hinge.usda")
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+    stage.SetStartTimeCode(1)
+    stage.SetEndTimeCode(41)
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/World").GetPrim())
+    hinge = UsdGeom.Xform.Define(stage, "/World/Hinge")
+    hinge.AddTranslateOp().Set(Gf.Vec3d(-55, 0, 0))
+    rot = hinge.AddRotateYOp(opSuffix="open")
+    for frame, angle in ((1, 0.0), (41, -95.0)):
+        rot.Set(angle, frame)
+    UsdGeom.Mesh.Define(stage, "/World/Hinge/Panel").CreatePointsAttr([(0, 0, 0), (110, 0, 0), (0, 210, 0)])
+    stage.Save()
+    result = importer.import_usd(path)
+    node = importer.dag_path("/World/Hinge")
+    problems = []
+    for frame, want in ((1, 0.0), (21, -47.5), (41, -95.0)):
+        cmds.currentTime(frame)
+        got = cmds.getAttr(f"{node}.rotateY")
+        if abs(got - want) > 1e-3:
+            problems.append(f"frame {frame}: rotateY {got:.3f}, the file has {want}")
+    return problems, {"rotation_keys_unwrapped": result["rotation_keys_unwrapped"]}
+
+
+@test
 def area_lights_reach_unreal_at_their_size():
     """A Maya area light is 2 x 2 at scale 1: scaled (50, 25) it is a 100 x 50
     cm rect light in Unreal, and a 200 x 100 rect light imported comes back the
