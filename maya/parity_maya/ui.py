@@ -12,6 +12,8 @@ PANEL = "parityGameDataWindow"
 
 
 def install_menu():
+    if cmds.about(batch=True):          # mayapy / batch: no main window to hang a menu on
+        return
     if cmds.menu(MENU, exists=True):
         cmds.deleteUI(MENU)
     main = mel.eval("$tmp = $gMainWindow")
@@ -20,11 +22,21 @@ def install_menu():
     cmds.menuItem(label="Create Lighting Rig", command=lambda *_: rig.create_rig())
     cmds.menuItem(label="Sync Viewport Rig", command=lambda *_: (rig.install_sync(), rig.sync()))
     cmds.menuItem(divider=True)
-    cmds.menuItem(label="Game Data...", command=lambda *_: game_data_panel())
+    cmds.menuItem(label="Game Data...", command=lambda *_: open_game_data())
     cmds.menuItem(divider=True)
     cmds.menuItem(label="Export Selection to USD...", command=lambda *_: _export_dialog())
     cmds.menuItem(label="Import Parity USD (e.g. from Blender)...", command=lambda *_: _import_dialog())
     cmds.menuItem(label="Look-dev Check Selected Material", command=lambda *_: _lookdev_selected())
+
+
+def open_game_data():
+    """The Qt panel (parity_maya.qt_panel); the cmds one where Qt can't load."""
+    try:
+        from . import qt_panel
+    except ImportError as exc:
+        cmds.warning(f"Parity: Qt panel unavailable ({exc}); opening the basic one")
+        return game_data_panel()
+    return qt_panel.show()
 
 
 def _create_material():

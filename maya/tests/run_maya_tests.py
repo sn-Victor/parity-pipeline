@@ -33,6 +33,18 @@ def _maya():
         cmds.about(version=True)
         return cmds, False
     except (ImportError, AttributeError, RuntimeError):
+        # headless Maya makes a QGuiApplication, which can't hold widgets: a QApplication made
+        # first (off-screen) is the one Maya uses, so the Qt panel can be tested here too
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        if os.name == "nt":                      # the off-screen platform has no fonts of its own
+            os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+        try:
+            from PySide6 import QtWidgets
+        except ImportError:
+            QtWidgets = None
+        if QtWidgets is not None and QtWidgets.QApplication.instance() is None:
+            global _QT_APP
+            _QT_APP = QtWidgets.QApplication(sys.argv[:1])
         import maya.standalone
         maya.standalone.initialize(name="python")
         from maya import cmds
@@ -378,6 +390,50 @@ def rotation_keys_turn_the_way_the_file_does():
         if abs(got - want) > 1e-3:
             problems.append(f"frame {frame}: rotateY {got:.3f}, the file has {want}")
     return problems, {"rotation_keys_unwrapped": result["rotation_keys_unwrapped"]}
+
+
+@test
+def qt_game_data_panel_writes_and_reads_the_contract():
+    """Parity > Game Data in Qt: the form writes the selection's game data,
+    reads it back, refuses a value the validator would reject, and its Validate
+    tab lists the exported selection's issues. The panel is drawn to PNGs."""
+    try:
+        from PySide6 import QtWidgets
+    except ImportError:
+        try:
+            from PySide2 import QtWidgets
+        except ImportError as exc:
+            raise Skip(f"no PySide: {exc}") from exc
+    if not isinstance(QtWidgets.QApplication.instance(), QtWidgets.QApplication):
+        raise Skip("no QApplication (headless Maya made a QGuiApplication)")
+    from parity_maya import gamedata, qt_panel
+    fresh_scene()
+    crate = cmds.polyCube(name="Crate")[0]
+    cmds.select(crate)
+    panel = qt_panel.GameDataPanel()
+    panel.resize(460, 620)
+    want = {"game:collision": "box", "game:tags": ["Interactable", "Door.Locked"], "game:mass": 12.5,
+            "game:blueprint": "/Game/BP/BP_Crate", "game:bp:OpenAngle": 95}
+    panel.form.set_values(want)
+    problems = []
+    if panel.apply() != 1:
+        problems.append(f"apply tagged nothing: {panel.status.text()}")
+    got = gamedata.read_game_data(cmds.ls(crate, long=True)[0])
+    for key, value in want.items():
+        if got.get(key) != value:
+            problems.append(f"{key}: Maya has {got.get(key)!r}, the panel set {value!r}")
+    panel.grab().save(os.path.join(OUT, "qt_panel_game_data.png"))
+    panel.form.set_values({})
+    if panel.load() != got or panel.form.values() != want:
+        problems.append(f"load didn't bring back what apply wrote: {panel.form.values()}")
+    panel.form.fields["game:blueprint"].setText("BP_Crate")           # not an object path
+    if "game:blueprint" not in panel.form.check() or panel.apply() != 0:
+        problems.append("a Blueprint that isn't an Unreal object path was applied")
+    report = panel.validate_selection()
+    if not report.get("summary") or panel.issues.rowCount() != len(report["issues"]):
+        problems.append(f"Validate tab: {report}")
+    panel.grab().save(os.path.join(OUT, "qt_panel_validate.png"))
+    return problems, {"issues": len(report.get("issues", [])), "summary": report.get("summary")}
 
 
 @test
