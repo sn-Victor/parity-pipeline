@@ -5,3 +5,7 @@ __pycache__/
 /reference/
 *.parity.html
 .venv/
+
+# Unreal plugin build output when built in place
+unreal/Plugins/*/Binaries/
+unreal/Plugins/*/Intermediate/

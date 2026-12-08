@@ -260,6 +260,22 @@ export.export_usd("//shots/sh010/anim.usda", selection=False, shot="sh010", sequ
    parity_unreal.import_shot(r"D:/proj/shots/sq01/sh010/sh010.usda")
    ```
 
+### The ParityTools editor plugin (C++)
+
+`unreal/Plugins/ParityTools` is an editor plugin in C++ and Slate. It adds **Tools › Parity › Shot Validation**, a dockable panel that runs the Parity validator on a shot (the same rules every Parity tool runs, through the Python plugin) and lists the issues by severity, rule, prim and message, auto-fixable ones marked; **Check Level** compares the current level with the shot's manifest, and double-clicking a row selects the actor the prim became.
+
+![The Shot Validation panel on the sample's broken shot](docs/images/unreal_validation_panel.png)
+
+*The panel on the sample's broken shot, drawn by the plugin itself (`RenderValidationPanel`) in a headless Unreal 5.8.4.*
+
+Build it against an installed engine (Visual Studio 2022 17.14 or 2026 with the C++ game workload), then copy the result into a project's `Plugins` folder:
+
+```
+RunUAT.bat BuildPlugin -Plugin=<repo>/unreal/Plugins/ParityTools/ParityTools.uplugin -Package=D:/Build/ParityTools -TargetPlatforms=Win64 -Rocket
+```
+
+`unreal.ParityToolsLibrary` exposes it to Python and Blueprints: `validate_shot(usd)` and `check_level(usd)` return the report as JSON, `open_validation_panel(usd)` opens the tab, and `render_validation_panel(usd, png)` draws the panel off-screen to a PNG. `unreal/tests/run_unreal_plugin.py` exercises all four inside Unreal; on 5.8.4 it validates the broken shot (11 errors, 11 warnings over 21 rules), imports the clean one and finds the level matching it.
+
 ## Checking inside Maya and Unreal
 
 `parity checks DIR` writes the cases the in-app checks run: a model in each of the forms ingest reshapes (Blender's MaterialX export, separate and inverted maps, OmniPBR, Blender's light conventions), brought in by `parity ingest`, each with the manifest Unreal should get from it. The folder can be copied to the machine that has the applications.
@@ -325,9 +341,11 @@ maya/tests/        run_maya_checks.py: the check cases inside Maya (mayapy or th
 blender/addons/parity_blender/
                    props, materials, gamedata, rig, gpu, engine, export, importer, convert, lookdev, ui
 blender/tests/     in-Blender test runner + interactive viewport check
-unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev, playblast
+unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev, playblast, panel
+unreal/Plugins/    ParityTools: C++/Slate editor plugin, the Shot Validation panel
 unreal/tests/      run_unreal_checks.py: the check cases inside Unreal (editor or UnrealEditor-Cmd);
                    run_unreal_lookdev.py: the material library on the look-dev ball;
-                   run_unreal_playblast.py: a shot's Level Sequence frame by frame, for `parity review`
+                   run_unreal_playblast.py: a shot's Level Sequence frame by frame, for `parity review`;
+                   run_unreal_plugin.py: the ParityTools plugin's library and panel
 docs/DESIGN.md     decisions and trade-offs
 ```
