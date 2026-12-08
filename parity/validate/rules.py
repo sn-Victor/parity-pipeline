@@ -330,6 +330,25 @@ def root_conversion_transform(ctx: Context):
                         f"bake the {rb.from_up}-up {rb.from_mpu:g} m/unit content into the stage's convention")
 
 
+@rule("X004", "transform", E, "Transforms are authored only on transformable prims")
+def transform_on_untyped_prim(ctx: Context):
+    for p in ctx.prims():
+        if p.IsA(UsdGeom.Xformable):
+            continue
+        ops = [a for a in p.GetAuthoredAttributes() if a.GetName().startswith("xformOp")]
+        if not ops:
+            continue
+        moves = "never moves" if any(a.GetNumTimeSamples() > 1 for a in ops) else "isn't moved"
+        kind = f"a {p.GetTypeName()}" if p.GetTypeName() else "an untyped prim"
+
+        def fix(prim=p):
+            prim.SetTypeName("Xform")
+        yield ctx.issue("X004", p.GetPath(), f"Transform ops on {kind}: Maya, Blender and Unreal read transforms "
+                        f"only on Xformable prims, so it {moves} and nor does anything under it. "
+                        "Define it as an Xform.", fix if not p.GetTypeName() else None,
+                        None if p.GetTypeName() else "make it an Xform")
+
+
 # ============================================================================ M
 @rule("M001", "material", W, "Every mesh has a material")
 def mesh_has_material(ctx: Context):

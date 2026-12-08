@@ -138,8 +138,9 @@ def _asset_crate(out: Path):
 def _asset_door(out: Path):
     stage, root = _new_stage(out / "assets" / "door.usda", "Door")
     frame = _box_mesh(stage, "/Door/Geo/Frame", size=(140, 230, 30), center=(0, 115, 0))
+    # the hinge has to be an Xform: transform ops on an untyped prim are read by nobody (X004)
+    UsdGeom.Xform.Define(stage, "/Door/Geo/Hinge").AddTranslateOp().Set(Gf.Vec3d(-55, 0, 0))
     panel = _box_mesh(stage, "/Door/Geo/Hinge/Panel", size=(110, 210, 8), center=(55, 105, 0))
-    UsdGeom.Xform(stage.GetPrimAtPath("/Door/Geo/Hinge")).AddTranslateOp().Set(Gf.Vec3d(-55, 0, 0))
     stone = author_material(stage, "/Door/Materials/MI_Stone", ParityMaterial("MI_Stone", {
         "baseColor": (0.32, 0.30, 0.28), "roughness": 0.85}))
     wood = author_material(stage, "/Door/Materials/MI_PaintedWood", ParityMaterial("MI_PaintedWood", {

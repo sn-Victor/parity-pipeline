@@ -164,3 +164,27 @@ def test_cameras_in_a_model_warn_but_a_shot_needs_its_camera():
     assert c001() == [Severity.WARNING]
     stage.GetRootLayer().customLayerData = {"parity": {"shot": "sh010"}}
     assert c001() == [Severity.ERROR]
+
+
+def test_transform_ops_on_an_untyped_prim_are_an_error_and_the_fix_makes_it_an_xform(tmp_path):
+    """The sample door's hinge was an untyped prim with transform ops (it became
+    one by being a mesh's parent): Maya and Unreal read none of it, so the door
+    never opened."""
+    stage = Usd.Stage.CreateNew(str(tmp_path / "door.usda"))
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+    UsdGeom.SetStageUpAxis(stage, "Y")
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/Door").GetPrim())
+    UsdGeom.Mesh.Define(stage, "/Door/Hinge/Panel")              # makes Hinge an untyped parent
+    hinge = stage.GetPrimAtPath("/Door/Hinge")
+    rot = UsdGeom.Xformable(hinge).AddRotateYOp(opSuffix="open")
+    rot.Set(0.0, 1)
+    rot.Set(-95.0, 40)
+    scope = UsdGeom.Scope.Define(stage, "/Door/Looks").GetPrim()
+    UsdGeom.Xformable(scope).AddTranslateOp().Set((1, 0, 0))
+    issues = {i.path: i for i in validate(stage, select=["X004"]).issues}
+    assert issues["/Door/Hinge"].severity == Severity.ERROR and "never moves" in issues["/Door/Hinge"].message
+    assert "a Scope" in issues["/Door/Looks"].message and issues["/Door/Looks"].fix is None
+    issues["/Door/Hinge"].fix()
+    assert hinge.IsA(UsdGeom.Xform) and UsdGeom.Xformable(hinge).GetLocalTransformation(40) != \
+        UsdGeom.Xformable(hinge).GetLocalTransformation(1)
+    assert [i.path for i in validate(stage, select=["X004"]).issues] == ["/Door/Looks"]
