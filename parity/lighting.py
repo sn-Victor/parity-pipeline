@@ -57,6 +57,14 @@ def flag_sun(stage: Usd.Stage) -> Usd.Prim | None:
     return sun
 
 
+def rig_prims(stage: Usd.Stage) -> list[Usd.Prim]:
+    """The lights the rig is read from: the sun (find_sun) and the dome lights.
+    Unreal's USD importer makes lights of them too, which the rig's own
+    Parity_Sun and Parity_Sky stand for."""
+    sun = find_sun(stage)
+    return ([sun] if sun is not None else []) + [p for p in stage.Traverse() if p.IsA(UsdLux.DomeLight)]
+
+
 def read_rig(stage: Usd.Stage, time=Usd.TimeCode.Default()) -> LightingRig:
     rig = LightingRig()
     sun = find_sun(stage)

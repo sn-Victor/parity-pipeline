@@ -17,7 +17,7 @@ from pxr import Usd, UsdGeom
 from parity.config import ProjectConfig
 from parity.convert import convert_direction
 from parity.hdr import hemisphere_name, write_hemisphere_hdr
-from parity.lighting import read_rig
+from parity.lighting import read_rig, rig_prims
 
 from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, asset_tools, linear_color, log, set_props, warn
 
@@ -88,9 +88,36 @@ def set_sky(comp, rig, cfg: ProjectConfig | None = None) -> None:
     comp.recapture_sky()
 
 
+def file_rig_lights(stage: Usd.Stage) -> list:
+    """The light components Unreal's USD importer made for the rig's own sun and
+    dome. Found before Parity_Sun and Parity_Sky exist, so the matcher can't
+    take them for the file's."""
+    from .gameplay import ActorIndex
+    index = ActorIndex(stage)
+    found = []
+    for prim in rig_prims(stage):
+        target = index.find(prim.GetPath())
+        if target is None:
+            continue
+        if isinstance(target, unreal.LightComponentBase):
+            comps = [target]
+        elif isinstance(target, unreal.Actor):
+            comps = list(target.get_components_by_class(unreal.LightComponentBase))
+        else:
+            comps = [c for c in target.get_children_components(True) if isinstance(c, unreal.LightComponentBase)]
+        found += [c for c in comps if c.get_owner().get_actor_label() not in (SUN_LABEL, SKY_LABEL)]
+    return found
+
+
 def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
     cfg = cfg or ProjectConfig()
     rig = read_rig(stage)
+    # Parity_Sun and Parity_Sky light the level for the rig; the importer's copies
+    # of the file's sun and dome would light it a second time
+    retired = file_rig_lights(stage)
+    for comp in retired:
+        set_props(comp, affects_world=False)
+        comp.set_visibility(False, False)
     up = UsdGeom.GetStageUpAxis(stage)
     to_light = convert_direction(rig.sun_direction, up)  # Unreal world space
 
@@ -134,5 +161,7 @@ def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
     if others:
         warn(f"the level has its own sky light ({', '.join(others)}) next to {SKY_LABEL}: Unreal uses one")
     log(f"rig applied: sun {to_light}, intensity {rig.sun_intensity}, sky {rig.sky_color} / ground "
-        f"{rig.ground_color}, exposure {rig.exposure} EV")
-    return {"sun_direction_ue": to_light, "intensity": rig.sun_intensity}
+        f"{rig.ground_color}, exposure {rig.exposure} EV"
+        + (f"; the file's own rig lights are off ({', '.join(sorted({c.get_owner().get_actor_label() for c in retired}))})"
+           if retired else ""))
+    return {"sun_direction_ue": to_light, "intensity": rig.sun_intensity, "file_rig_lights_off": len(retired)}

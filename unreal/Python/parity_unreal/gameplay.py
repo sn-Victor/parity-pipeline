@@ -50,7 +50,7 @@ def component_kind(comp) -> str | None:
         return "skeletal"
     if isinstance(comp, unreal.StaticMeshComponent):
         return "static"
-    if isinstance(comp, unreal.LightComponent):
+    if isinstance(comp, unreal.LightComponentBase):    # sky lights too: they are no LightComponent
         return "light"
     if isinstance(comp, unreal.CameraComponent):
         return "camera"

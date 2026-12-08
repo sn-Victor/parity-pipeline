@@ -93,7 +93,11 @@ def import_shot(usd_path: str, dest: str | None = None, force: bool = False,
         task.enter_progress_frame(1, "Cinematics")
         if build_sequence:
             try:
-                result["sequence"] = cinematics.build_shot_sequence(stage, f"{dest}/Cinematics").get_path_name()
+                shot = cinematics.build_shot_sequence(stage, f"{dest}/Cinematics")
+                animation = cinematics.imported_animation(f"{dest}/Assets", usd_path)
+                if animation is not None:
+                    cinematics.add_animation(shot, animation)
+                result["sequence"] = shot.get_path_name()
             except RuntimeError as exc:
                 warn(str(exc))
 

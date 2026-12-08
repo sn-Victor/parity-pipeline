@@ -103,7 +103,26 @@ def _rig_checks(manifest: dict) -> list[str]:
                                             rel_tol=1e-3):
         problems.append(f"Parity_Sun angle {comp.get_editor_property('light_source_angle')} != "
                         f"{sun['light']['angle']}")
-    return problems + _sky_checks(lighting)
+    return problems + _sky_checks(lighting) + _light_count_checks(manifest)
+
+
+def _active(cls) -> list:
+    return [c for a in _actors() for c in a.get_components_by_class(cls)
+            if c.get_editor_property("affects_world") and c.is_visible()]
+
+
+def _light_count_checks(manifest: dict) -> list[str]:
+    """The level lights with the file's distant lights (the rig's sun as
+    Parity_Sun) and one sky light, not the importer's copies of the rig's too."""
+    distant = sum(1 for a in manifest["actors"].values() if a["type"] == "DistantLight")
+    suns, skies = _active(unreal.DirectionalLightComponent), _active(unreal.SkyLightComponent)
+    problems = []
+    if len(suns) != max(distant, 1):
+        problems.append(f"{len(suns)} directional lights light the level ({', '.join(sorted(c.get_owner().get_actor_label() for c in suns))}), "
+                        f"the file has {distant} distant light(s)")
+    if len(skies) != 1:
+        problems.append(f"{len(skies)} sky lights light the level ({', '.join(sorted(c.get_owner().get_actor_label() for c in skies))})")
+    return problems
 
 
 def _sky_checks(lighting: dict) -> list[str]:

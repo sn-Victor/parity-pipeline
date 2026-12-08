@@ -59,7 +59,8 @@ def expected_view(manifest: dict) -> dict:
             entry["bounds_cm"] = a["mesh"].get("bounds_cm")
             entry["materials"] = sorted(instance_name(m) for m in a["mesh"]["materials"] if m)
             if game.get("game:collision", "none") != "none":
-                entry["collision"] = True
+                # "complex" is complex-as-simple: the render mesh, no simple shapes
+                entry["collision"] = "complex" if game["game:collision"] == "complex" else "simple"
             if game.get("game:simulatePhysics"):
                 entry["physics"] = True
         actors[path] = entry
@@ -167,7 +168,11 @@ def _read(actor, want: dict, notes: list[str], path: str, found: dict) -> dict:
             got["bounds_cm"] = [[box.min.x, box.min.y, box.min.z], [box.max.x, box.max.y, box.max.z]]
             got["materials"] = _materials(comp, found)
             if "collision" in want:
-                got["collision"] = static_mesh_subsystem().get_simple_collision_count(mesh) > 0
+                body = mesh.get_editor_property("body_setup")
+                complex_ = body is not None and body.get_editor_property(
+                    "collision_trace_flag") == unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE
+                got["collision"] = ("complex" if complex_ else "simple"
+                                    if static_mesh_subsystem().get_simple_collision_count(mesh) > 0 else "none")
         if "physics" in want:
             root = physics_body(actor)
             got["physics"] = bool(root.get_editor_property("body_instance").get_editor_property("simulate_physics"))

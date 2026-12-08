@@ -9,9 +9,13 @@ axes, cm, unwrapped Euler angles, lens in mm), then keyed onto a Cine Camera:
   ManualFocusDistance   focus pulls
   filmback              sensor size from the USD aperture
   camera cut track      bound to the camera
+  subsequence           the animation Unreal's USD import made (add_animation), so
+                        playing the shot plays everything that moves in it
 Shots can be gathered into a master sequence with a Cinematic Shot Track.
 """
 from __future__ import annotations
+
+import os
 
 import unreal
 from pxr import Usd
@@ -82,6 +86,29 @@ def build_shot_sequence(stage: Usd.Stage, folder: str) -> unreal.LevelSequence:
     EAL.save_loaded_asset(seq)
     log(f"sequence {seq.get_path_name()}: {len(shot['frames'])} frames @ {fps:g} fps")
     return seq
+
+
+def imported_animation(folder: str, usd_path: str):
+    """The root Level Sequence Unreal's USD import made for usd_path under folder
+    (LS_<file name>, holding a subsequence per layer), or None."""
+    name = f"LS_{os.path.splitext(os.path.basename(usd_path))[0]}"
+    for path in EAL.list_assets(folder, recursive=True, include_folder=False):
+        if path.rsplit("/", 1)[-1].split(".")[0] == name:
+            asset = EAL.load_asset(path)
+            if isinstance(asset, unreal.LevelSequence):
+                return asset
+    return None
+
+
+def add_animation(shot, animation) -> None:
+    """Play animation (the USD import's sequence, on the same frame numbers) as
+    a subsequence of the shot over the shot's range."""
+    track = add_root_track(shot, unreal.MovieSceneSubTrack)
+    section = track.add_section()
+    section.set_sequence(animation)
+    section.set_range(shot.get_playback_start(), shot.get_playback_end())
+    EAL.save_loaded_asset(shot)
+    log(f"{shot.get_name()} plays {animation.get_path_name()}")
 
 
 def build_master_sequence(name: str, folder: str, shots: list[unreal.LevelSequence]) -> unreal.LevelSequence:
