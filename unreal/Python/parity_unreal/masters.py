@@ -125,22 +125,34 @@ def _custom_code() -> str:
         return "".join(line for line in f if not line.startswith("// GENERATED"))
 
 
+def _with_parameters(existing, wanted: dict, cls, value):
+    """The collection's parameters plus any of wanted it lacks. Existing ones
+    are kept as they are, IDs included: a material refers to a collection
+    parameter by its ID, and rebuilding the list gave every parameter a new
+    one (and re-saved the collection, so every material reading it recompiled)
+    on each build_masters()."""
+    have = {str(p.get_editor_property("parameter_name")) for p in existing}
+    out = list(existing)
+    for pname, default in wanted.items():
+        if pname not in have:
+            p = cls()
+            set_props(p, parameter_name=pname, default_value=value(default))
+            out.append(p)
+    return out, len(out) != len(existing)
+
+
 def build_mpc(path: str):
     folder, name = path.rsplit("/", 1)
-    mpc, _ = get_or_create(name, folder, unreal.MaterialParameterCollection,
-                           unreal.MaterialParameterCollectionFactoryNew())
-    vectors = []
-    for pname, value in MPC_VECTORS.items():
-        p = unreal.CollectionVectorParameter()
-        set_props(p, parameter_name=pname, default_value=unreal.LinearColor(*value, 1.0))
-        vectors.append(p)
-    scalars = []
-    for pname, value in MPC_SCALARS.items():
-        p = unreal.CollectionScalarParameter()
-        set_props(p, parameter_name=pname, default_value=value)
-        scalars.append(p)
-    set_props(mpc, vector_parameters=vectors, scalar_parameters=scalars)
-    EAL.save_loaded_asset(mpc)
+    mpc, created = get_or_create(name, folder, unreal.MaterialParameterCollection,
+                                 unreal.MaterialParameterCollectionFactoryNew())
+    vectors, more_vectors = _with_parameters(mpc.get_editor_property("vector_parameters"), MPC_VECTORS,
+                                             unreal.CollectionVectorParameter,
+                                             lambda v: unreal.LinearColor(*v, 1.0))
+    scalars, more_scalars = _with_parameters(mpc.get_editor_property("scalar_parameters"), MPC_SCALARS,
+                                             unreal.CollectionScalarParameter, float)
+    if created or more_vectors or more_scalars:
+        set_props(mpc, vector_parameters=vectors, scalar_parameters=scalars)
+        EAL.save_loaded_asset(mpc)
     return mpc
 
 
