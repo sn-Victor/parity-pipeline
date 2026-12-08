@@ -17,10 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 MAYA_MODULES = ["parity_maya", "parity_maya.shader", "parity_maya.rig", "parity_maya.gamedata", "parity_maya.importer",
                 "parity_maya.lights", "parity_maya.surfaces",
-                "parity_maya.export", "parity_maya.lookdev", "parity_maya.ui"]
+                "parity_maya.export", "parity_maya.lookdev", "parity_maya.playblast", "parity_maya.ui"]
 UNREAL_MODULES = ["parity_unreal", "parity_unreal.compat", "parity_unreal.textures", "parity_unreal.masters",
                   "parity_unreal.materials", "parity_unreal.gameplay", "parity_unreal.lighting",
-                  "parity_unreal.cinematics", "parity_unreal.importer", "parity_unreal.lookdev",
+                  "parity_unreal.cinematics", "parity_unreal.importer", "parity_unreal.lookdev", "parity_unreal.playblast",
                   "parity_unreal.verify", "parity_unreal.menu", "parity_unreal.matching"]
 
 

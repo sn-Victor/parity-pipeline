@@ -7,7 +7,7 @@ Most DCC-to-engine pipelines move **geometry** and hope the look survives. Parit
 - **Two DCCs, one contract.** Maya and Blender share a single publish step, so the same scene authored in either gives Unreal *identical* data. `parity match` proves it on any two files, and files move Maya ↔ Blender in both directions.
 - **Any other DCC.** `parity ingest` brings in USD written by any exporter (any units, up axis or layout; MaterialX, UsdPreviewSurface or MDL OmniPBR materials; any exporter's light conventions), or FBX, glTF, OBJ, Alembic, STL and PLY through Blender, and lands it on the same data a native Parity export gives Unreal. Separate roughness/metallic maps are packed into the ORM texture Unreal's masters read. After import, Unreal checks the level against the file.
 - **Cinematics.** The shot camera, lens, focus pulls and frame range bake into a Level Sequence. A layered shot structure (layout / anim / lighting) keeps departments from overwriting each other.
-- **Validation.** 38 rules catch what usually breaks between a DCC and Unreal *before* import. They run with the same code in Maya, Blender, Unreal and CI, and many can fix the problem automatically and non-destructively.
+- **Validation.** 39 rules catch what usually breaks between a DCC and Unreal *before* import. They run with the same code in Maya, Blender, Unreal and CI, and many can fix the problem automatically and non-destructively.
 
 ![Material library rendered by the reference renderer](docs/images/material_library.png)
 
@@ -171,6 +171,29 @@ The scene is the reference's own: a high-resolution ball filling an orthographic
 
 Unreal's own filmic tonemapper is reported next to each line and is the biggest difference left between a DCC viewport and the game. The viewports and the reference use an ACES fit; Unreal's curve has a much darker toe (an exposed value of 0.02 comes out at 1/255 in Unreal and 27/255 in the fit), so Unreal's final images are a mean ΔE2000 of 3.5 to 15 from the viewports'.
 
+## Review a shot: Maya next to Unreal
+
+```
+parity review shots/sq01/sh010/sh010.usda -o review/sh010
+```
+
+renders the shot through its camera in headless Maya (Viewport 2.0 with the Parity shader, `parity_maya.playblast`) and in Unreal (the shot imported with `import_shot`, its Level Sequence stepped frame by frame in Sequencer and captured through the camera, `parity_unreal.playblast`), then writes a review video, a frame per shot frame, and `review.json` with every frame's ΔE2000:
+
+![Review frame: Maya, Unreal shading, Unreal final frame, ΔE](docs/images/review_frame.png)
+
+*Frame 1074 of the sample shot, door opening. Top: Maya's viewport and Unreal's shading through the same tonemap. Bottom: Unreal's own final frame and the ΔE map. The strip is every frame's mean ΔE.*
+
+On the sample shot (96 frames, a camera move with a lens change, a door opening, textured and stylized materials, the shared rig) Maya and Unreal are a mean ΔE2000 of 2.1 apart, worst frame 3.2. What is left is Unreal's sun shadows, which the viewport shader doesn't draw, silhouette edges, and the metals' horizon reflection. Unreal's final frame, through its own tonemapper, is a mean of 16 from Maya's.
+
+The first review of that shot was 7.8 ΔE and found five bugs, all fixed:
+- an imported shot lit the level twice: Unreal's USD importer made lights of the rig's sun and dome next to Parity's own `Parity_Sun` and `Parity_Sky`, and the importer's sky light, which Unreal used, had no ambient (the check cases now count the lights that reach the level);
+- the shot's Level Sequence had only the camera, so the door never opened when it played (it now plays Unreal's imported animation as a subsequence);
+- Maya imported a rotation keyed 0 to −95° as 0 to 265° (the same pose), so the door swung the long way round (the importer unwraps rotation keys);
+- on the OpenGL core profile, the one Maya runs `.ogsfx` shaders on, creating any Parity material failed;
+- the sample door's hinge was an untyped prim with transform ops, which nothing reads (the new validation rule X004 catches it, and the level check now reads complex collision correctly).
+
+`--frames FIRST-LAST`, `--size WxH`, `--unreal-project DIR` (reuse a project's compiled shaders) and `--no-render` (rebuild the review from the frames there) narrow the run. The video needs ffmpeg: `pip install imageio-ffmpeg`, or one on `PATH`.
+
 ## Validation
 
 ```
@@ -179,7 +202,7 @@ $ parity validate shots/sq01/sh020/sh020.usda --fix --fix-layer sh020_fixes.usda
 
 ![Validation report](docs/images/validation_report.png)
 
-38 rules in 9 groups: stage (units, axis, fps, range, composition) · naming · geometry (UVs, normals vs. subdivision, budgets, topology) · transforms (mirroring, non-uniform scale on gameplay actors, unit conversion left as a root scale) · materials (contract, ranges, missing textures, colour spaces, PBR plausibility) · game data (unknown attributes with typo suggestions, values, types) · cameras (shot camera, lens, clipping, sub-frame keys, range) · skeletons (joint budget, skin weights, animation targets) · lighting.
+39 rules in 9 groups: stage (units, axis, fps, range, composition) · naming · geometry (UVs, normals vs. subdivision, budgets, topology) · transforms (mirroring, non-uniform scale on gameplay actors, unit conversion left as a root scale, transform ops on a prim nothing reads them on) · materials (contract, ranges, missing textures, colour spaces, PBR plausibility) · game data (unknown attributes with typo suggestions, values, types) · cameras (shot camera, lens, clipping, sub-frame keys, range) · skeletons (joint budget, skin weights, animation targets) · lighting.
 
 `--fix-layer` writes the fixes into a new layer that sublayers the original, so **the artist's file is never touched**. That includes the units/axis fix: a Z-up metre file gets rebased in the override layer, and `parity match original.usda fixes.usda` confirms Unreal sees the same scene. `parity rules` lists every rule.
 
@@ -199,6 +222,7 @@ parity bake-shot demo/shots/sq01/sh010/sh010.usda -o cam.json   # per-frame Unre
 parity reference demo/shots/sq01/sh010/sh010.usda -o ref  # golden material balls + contact sheet
 parity compare ref/MI_Crate.png capture.png --mask-ball --heatmap diff.png
 parity gpu-check                                          # generated GLSL vs reference on the GPU
+parity review demo/shots/sq01/sh010/sh010.usda -o review  # Maya next to Unreal, frame by frame, as a video
 python shaders/build_shaders.py --check                   # regenerate + compile every shader target
 pytest
 ```
@@ -281,11 +305,12 @@ parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   publish.py       the post-process every DCC exporter shares (PublishSpec → Parity layer)
   ingest.py        any DCC's USD (or FBX/glTF/... via Blender) → the contract: `parity ingest`
   checks.py        the cases the in-app checks run: `parity checks`
+  review.py        Maya next to Unreal, frame by frame, as a video: `parity review`
   apps.py          finds Maya and Unreal and runs those checks in them: `parity checks --run`
   manifest.py      what Unreal will receive; diffing two manifests is `parity match`
   cameras.py       shot info, camera bake, Euler unwrapping
   lighting.py      shared lighting rig as UsdLux; light values as Unreal reads them
-  validate/        rule engine + 38 rules, text/JSON/HTML reports, autofix
+  validate/        rule engine + 39 rules, text/JSON/HTML reports, autofix
   diff.py          semantic stage diff
   shading/         NumPy BRDF port, reference renderer, ΔE2000/SSIM compare, WebGL harness
   images.py        texture pixels: read (Pillow, or Blender's loader), pack channels, write PNG
@@ -293,14 +318,16 @@ parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   hdr.py           dependency-free float images: PFM, Radiance HDR (Unreal's look-dev capture and sky)
   sample.py        production-shaped sample data
 shaders/           shared shading library + generator for every target
-maya/parity_maya/  shader, rig, gamedata, export, importer, surfaces (Maya's own shaders), lights, lookdev, ui
+maya/parity_maya/  shader, rig, gamedata, export, importer, surfaces (Maya's own shaders), lights, lookdev, playblast, ui
 maya/tests/        run_maya_checks.py: the check cases inside Maya (mayapy or the Script Editor);
-                   run_maya_tests.py: Maya-built scenes to Unreal (tests/test_maya.py)
+                   run_maya_tests.py: Maya-built scenes to Unreal (tests/test_maya.py);
+                   run_maya_playblast.py: a shot through its camera, for `parity review`
 blender/addons/parity_blender/
                    props, materials, gamedata, rig, gpu, engine, export, importer, convert, lookdev, ui
 blender/tests/     in-Blender test runner + interactive viewport check
-unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev
+unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev, playblast
 unreal/tests/      run_unreal_checks.py: the check cases inside Unreal (editor or UnrealEditor-Cmd);
-                   run_unreal_lookdev.py: the material library on the look-dev ball
+                   run_unreal_lookdev.py: the material library on the look-dev ball;
+                   run_unreal_playblast.py: a shot's Level Sequence frame by frame, for `parity review`
 docs/DESIGN.md     decisions and trade-offs
 ```

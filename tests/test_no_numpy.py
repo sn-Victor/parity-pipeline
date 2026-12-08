@@ -24,7 +24,7 @@ sys.modules["unreal"] = mock.MagicMock()
 from pxr import Usd, UsdGeom
 
 import parity_unreal
-for name in ("cinematics", "compat", "gameplay", "importer", "lighting", "lookdev", "masters", "materials",
+for name in ("cinematics", "compat", "gameplay", "importer", "lighting", "lookdev", "masters", "playblast", "materials",
              "menu", "textures", "verify"):
     __import__(f"parity_unreal.{name}")
 from parity.cameras import bake_shot, shot_camera

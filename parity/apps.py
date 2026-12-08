@@ -25,6 +25,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAYA_SCRIPT = os.path.join(REPO, "maya", "tests", "run_maya_checks.py")
 UNREAL_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_checks.py")
 UNREAL_LOOKDEV_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_lookdev.py")
+UNREAL_PLAYBLAST_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_playblast.py")
+MAYA_PLAYBLAST_SCRIPT = os.path.join(REPO, "maya", "tests", "run_maya_playblast.py")
+# Maya runs the Parity .ogsfx shader only on the OpenGL core profile
+MAYA_CORE_PROFILE = {"MAYA_VP2_DEVICE_OVERRIDE": "VirtualDeviceGLCore"}
 
 MAYA_GLOBS = [r"C:\Program Files\Autodesk\Maya*\bin\mayapy.exe",
               "/Applications/Autodesk/maya*/Maya.app/Contents/bin/mayapy",
@@ -248,6 +252,36 @@ def run_unreal_lookdev(editor: str, checks_dir: str, timeout: float = UNREAL_TIM
     if results.get("materials") and not results.get("error"):
         results["cases"] = judge_unreal_lookdev(results["materials"])
     return results
+
+
+def _render_args(usd: str, out: str, size: str, frames: str | None) -> list[str]:
+    return ["--usd", usd.replace("\\", "/"), "--out", out.replace("\\", "/"), "--size", size,
+            *(["--frames", frames] if frames else [])]
+
+
+def run_maya_playblast(mayapy: str, usd: str, out: str, size: str = "960x540", frames: str | None = None,
+                       timeout: float = MAYA_TIMEOUT) -> dict:
+    """Render the shot through its camera in headless Maya: out/maya.<frame>.png."""
+    os.makedirs(out, exist_ok=True)
+    results = _fresh(os.path.join(out, "maya_playblast.json"))
+    log = os.path.join(out, "maya_playblast.log")
+    code, seconds = _run([mayapy, MAYA_PLAYBLAST_SCRIPT, *_render_args(usd, out, size, frames)], log,
+                         app_env(MAYA_CORE_PROFILE), timeout)
+    return _results(results, "Maya", code, seconds, log)
+
+
+def run_unreal_playblast(editor: str, usd: str, out: str, project_dir: str, size: str = "960x540",
+                         frames: str | None = None, timeout: float = UNREAL_TIMEOUT) -> dict:
+    """Import the shot and render its Level Sequence in Unreal: out/unreal.<frame>.png and .pfm."""
+    os.makedirs(out, exist_ok=True)
+    results = _fresh(os.path.join(out, "unreal_playblast.json"))
+    log = os.path.join(out, "unreal_playblast.log")
+    project = unreal_project(project_dir, unreal_version(editor))
+    env = app_env({"UE-LocalDataCachePath": f"{unreal_cache(project_dir)}/Local"})
+    cmd = unreal_command(editor, project, [*_render_args(usd, out, size, frames), "--quit"],
+                         UNREAL_PLAYBLAST_SCRIPT, keep_open=True)
+    code, seconds = _run(cmd, log, env, timeout)
+    return _results(results, "Unreal", code, seconds, log)
 
 
 def passed(results: dict) -> bool:

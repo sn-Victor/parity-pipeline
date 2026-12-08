@@ -14,7 +14,8 @@ dependencies = ["usd-core>=24.0", "numpy>=1.24", "pillow>=10"]     # Pillow: ing
 [project.optional-dependencies]
 imaging = ["pillow>=10"]
 gpu = ["playwright>=1.40", "pillow>=10"]
-dev = ["pytest>=8", "pillow>=10", "playwright>=1.40"]
+review = ["pillow>=10", "imageio-ffmpeg>=0.5"]
+dev = ["pytest>=8", "pillow>=10", "playwright>=1.40", "imageio-ffmpeg>=0.5"]
 
 [project.scripts]
 parity = "parity.cli:main"

@@ -316,6 +316,51 @@ def cmd_checks(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_review(args) -> int:
+    """Render a shot in Maya and in Unreal and make the side-by-side review video."""
+    from pxr import Usd
+
+    from . import apps
+    from .lighting import read_rig
+    from .review import build_review
+    stage = _open(args.file)
+    out = os.path.abspath(args.output)
+    if args.frames:
+        first, _, last = args.frames.partition("-")
+        frames = range(int(first), int(last or first) + 1)
+    else:
+        frames = range(int(stage.GetStartTimeCode()), int(stage.GetEndTimeCode()) + 1)
+    span = f"{frames.start}-{frames.stop - 1}"
+    if not args.no_render:
+        mayapy, editor = args.maya or apps.find_mayapy(), args.unreal or apps.find_unreal()
+        if not mayapy or not editor:
+            print(f"needs Maya and Unreal: mayapy {mayapy or 'not found'}, Unreal {editor or 'not found'}")
+            return 1
+        for app, run in (("Maya", lambda: apps.run_maya_playblast(mayapy, os.path.abspath(args.file), out,
+                                                                  args.size, span)),
+                         ("Unreal", lambda: apps.run_unreal_playblast(
+                             editor, os.path.abspath(args.file), out,
+                             args.unreal_project or os.path.join(out, "_unreal_project"), args.size, span))):
+            print(f"{app}: rendering {len(frames)} frame(s)", flush=True)
+            results = run()
+            if results.get("error") or len(results.get("frames") or []) != len(frames):
+                print(f"{app} failed: {str(results.get('error', 'missing frames')).strip().splitlines()[-1]}"
+                      f" (log: {results.get('log')})")
+                return 1
+            print(f"{app}: {len(results['frames'])} frame(s) in {results.get('seconds')} s", flush=True)
+    rig = read_rig(stage)
+    fps = stage.GetFramesPerSecond() or 24.0
+    name = os.path.splitext(os.path.basename(args.file))[0]
+    summary = build_review(out, frames, "Maya", rig.exposure, fps, f"{name}: Maya vs Unreal")
+    print(f"ΔE2000, Maya viewport vs Unreal shading: mean {summary['mean_de']:.2f} over {summary['frames']} "
+          f"frames, worst {summary['worst_mean_de']:.2f} (frame {summary['worst_frame']})")
+    if summary["final_mean_de"] is not None:
+        print(f"Unreal's final frame (its own tonemapper): mean {summary['final_mean_de']:.2f}")
+    print(f"video: {summary['video'] or 'not written (no ffmpeg: pip install imageio-ffmpeg)'}")
+    print(f"frames: {os.path.join(out, 'review')}")
+    return 0
+
+
 def cmd_sample(args) -> int:
     from .sample import build_sample
     paths = build_sample(args.output)
@@ -416,6 +461,18 @@ def main(argv=None) -> int:
     p.add_argument("--skip", action="append", default=[], choices=("maya", "unreal", "lookdev"),
                    help="don't run in this one (lookdev: Unreal's material-ball renders)")
     p.set_defaults(fn=cmd_checks)
+
+    p = sub.add_parser("review", help="render a shot in Maya and Unreal and make a side-by-side review video")
+    p.add_argument("file", help="the shot's USD file")
+    p.add_argument("--output", "-o", required=True, help="folder for the frames, review.mp4 and review.json")
+    p.add_argument("--size", default="960x540", help="frame size, WIDTHxHEIGHT (default 960x540)")
+    p.add_argument("--frames", help="FIRST-LAST (default: the shot's range)")
+    p.add_argument("--maya", help="the mayapy to render with")
+    p.add_argument("--unreal", help="the UnrealEditor-Cmd to render with")
+    p.add_argument("--unreal-project", help="Unreal project folder to use (default OUTPUT/_unreal_project); "
+                   "reusing one keeps its compiled shaders")
+    p.add_argument("--no-render", action="store_true", help="only rebuild the review from frames already there")
+    p.set_defaults(fn=cmd_review)
 
     p = sub.add_parser("sample", help="write the sample assets and shots")
     p.add_argument("output")
