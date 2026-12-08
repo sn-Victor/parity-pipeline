@@ -56,8 +56,8 @@ A Parity material is a `UsdShade.Material` with **two** networks:
 Parameter names are identical everywhere: USD input, Maya shader uniform, Blender material property (`mat.parity.baseColor`), Unreal material parameter. So moving a material between packages is a copy, not a translation. Blender materials that aren't Parity materials still export: their Principled BSDF is converted (its conventions line up with Unreal's: Specular IOR Level 0.5 at IOR 1.5 is F0 = 0.04 = 0.08 × 0.5).
 
 ### Two shading models, two honesty levels
-- **Stylized** (`M_Parity_Stylized`): Unreal runs the *generated HLSL* from the same library the Maya viewport runs as GLSL, lit from `MPC_ParityLighting`. This is exactly 1:1 apart from the engine tonemapper.
-- **Lit** (`M_Parity_Lit`): a normal Default Lit material, so it gets the engine's shadows, GI and skylight like any game asset. The Maya viewport reimplements UE's Default Lit BRDF (GGX, Smith joint visibility, Schlick Fresnel, `F0 = 0.08·Specular`, Karis EnvBRDF). The remaining difference is the engine's lighting, and the look-dev tools **measure** it rather than pretend it's zero.
+- **Stylized** (`M_Parity_Stylized`): Unreal runs the *generated HLSL* from the same library the Maya viewport runs as GLSL, lit from `MPC_ParityLighting`. Rendered in Unreal 5.8, its shading matches the reference to a mean ΔE2000 of 0.2 at most (see [Proof that the shaders match](#proof-that-the-shaders-match)). The engine's tonemapper is a separate difference.
+- **Lit** (`M_Parity_Lit`): a normal Default Lit material, so it gets the engine's shadows, GI and skylight like any game asset. The Maya viewport reimplements UE's Default Lit BRDF (GGX, Smith joint visibility, Schlick Fresnel, `F0 = 0.08·Specular`, Karis EnvBRDF). The remaining difference is the engine's lighting, and the look-dev tools **measure** it rather than pretend it's zero: in Unreal 5.8, dielectrics match to a mean ΔE2000 of 0.5, while metals are 4.7 to 7.7 off, because Unreal's sky light reflects the rig hemisphere's horizon where the shared model reflects a smooth sky-to-ground gradient.
 
 ### Game data
 | USD attribute | Becomes in Unreal |
@@ -151,7 +151,25 @@ What still can't come across is reported as a note rather than dropped silently:
 
 All targets are also compiled in CI with glslang: desktop GLSL 4.1 (Maya core profile), GLSL ES 3.0, HLSL, and the Blender shader as GLSL 4.3 with the interface Blender's `GPUShaderCreateInfo` declares.
 
-For the DCCs themselves there are look-dev captures. They render the same material-ball scene in Maya (`parity_maya.lookdev.check_material`), Blender (`parity_blender.lookdev.check_material`, or **Look-dev Check** in the sidebar) or Unreal (`parity_unreal.lookdev.capture_material`), and `parity compare … --mask-ball` reports ΔE2000, SSIM and PSNR with a heatmap.
+For the DCCs themselves there are look-dev captures. They render the same material-ball scene in Maya (`parity_maya.lookdev.check_material`) or Blender (`parity_blender.lookdev.check_material`, or **Look-dev Check** in the sidebar), and `parity compare … --mask-ball` reports ΔE2000, SSIM and PSNR with a heatmap.
+
+### In Unreal
+
+`parity checks DIR --run` ends by rendering the material library on the look-dev ball inside Unreal (`unreal/tests/run_unreal_lookdev.py`, `parity_unreal.lookdev`) and comparing each image with the reference renderer:
+
+![Reference | Unreal 5.8 | ΔE heatmap](docs/images/unreal_lookdev.png)
+
+*Top: NumPy reference. Middle: Unreal 5.8.4. Bottom: ΔE2000, same scale as above (yellow is 5 or more). From the left: gold, chrome, blue plastic, rubber, clay, emissive (lit master), then three stylized materials.*
+
+The scene is the reference's own: a high-resolution ball filling an orthographic capture, with the rig's sun as a directional light and the rig's hemisphere as a sky light. The sky light's cubemap is SkyColor above the horizon and GroundColor below, and that environment has exactly the irradiance of the shared model's `hemi(N)` term (`tests/test_hdr.py` integrates it). Unreal's linear scene colour is read back and taken through the reference's exposure and tonemap, so the comparison measures the shading alone.
+
+| Material | Unreal shading vs reference, ΔE2000 mean / p99 | Gate |
+|---|---|---|
+| toon_red, toon_3band, toon_metal (stylized master) | 0.08–0.20 / 0.45–0.73 | must pass |
+| plastic_blue, rubber, clay, emissive (lit master) | 0.08–0.51 / 0.52–2.50 | must pass |
+| gold, chrome (lit master, metals) | 4.7, 7.7 / 10.1, 16.7 | measured: the horizon reflection described above |
+
+Unreal's own filmic tonemapper is reported next to each line and is the biggest difference left between a DCC viewport and the game. The viewports and the reference use an ACES fit; Unreal's curve has a much darker toe (an exposed value of 0.02 comes out at 1/255 in Unreal and 27/255 in the fit), so Unreal's final images are a mean ΔE2000 of 3.5 to 15 from the viewports'.
 
 ## Validation
 
@@ -233,7 +251,8 @@ On the machine that has the applications, `parity checks D:/parity_checks --run`
 - It finds the newest installed `mayapy` and `UnrealEditor-Cmd`; `--maya` / `--unreal` take explicit paths.
 - It writes a throwaway Unreal project with the USD Importer and Python plugins into `D:/parity_checks/_unreal_project`, runs both scripts and prints one line per case.
 - The project's derived-data cache stays inside it. A first run compiles Unreal's shaders, so put the folder on a drive with a few GB free.
-- `--only CASE` and `--skip maya|unreal` narrow the run. Each application's output goes to `maya.log` / `unreal.log` in the folder.
+- Unreal then renders the material library on the look-dev ball and the images are compared with the reference renderer ([In Unreal](#in-unreal)). That script needs the editor to keep running frames, so it starts with `-ExecCmds="py ..."`, not `-ExecutePythonScript`, which closes the editor two frames after the script returns.
+- `--only CASE` and `--skip maya|unreal|lookdev` narrow the run. Each application's output goes to `maya.log` / `unreal.log` / `unreal_lookdev.log` in the folder, and the look-dev images to `lookdev/`.
 
 - **Maya** imports each case with `parity_maya`, exports it again and compares what Unreal would get from Maya's file with the case (lights, textures and rig included). Also from the Script Editor: `run_maya_checks.run(r"D:/parity_checks")`.
 - **Unreal** imports each case into its own level with `import_shot` and runs the level check, then checks what that doesn't cover yet: the ORM texture's settings and binding, and the rig sun's intensity and angle. It also records every light Unreal's USD importer made next to the file's values (reported, not failed: the level check doesn't model Unreal's light units yet). From the editor: `py "<repo>/unreal/tests/run_unreal_checks.py" --checks "D:/parity_checks"`.
@@ -243,11 +262,11 @@ Each writes `maya_results.json` / `unreal_results.json` into the checks folder, 
 ## What is tested here, and what isn't
 | Part | Status |
 |---|---|
-| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 245 automated tests, run in CI |
+| Core library, validator, rebase, publish, ingest (MaterialX, MDL, ORM packing, light units), manifest/match, diff, camera/axis conversion, lighting, materials, config, check cases and the in-app runner, CLI | 263 automated tests, run in CI |
 | Shader library: GLSL, GLSL ES, HLSL and Blender GLSL compile; GPU output == reference | automated, in CI |
 | Blender add-on | **run inside Blender** 4.5 LTS and 5.3: export, import, round trips, Principled conversion, FBX / glTF / OBJ / stock-USD / MaterialX ingest, ORM packing from separate maps, stock-export lights, Parity lights through Blender and back, the `parity checks` cases, the EEVEE preview updating in place, aiming a parented sun, viewport shader on OpenGL and Vulkan, F12 render, interactive viewport (see the proof tables). The headless part runs in CI against both versions (`tests/test_blender.py`, `PARITY_BLENDER=...`); the GPU and viewport checks need a GPU, so they run locally. |
 | Maya package | **run inside Maya 2027** (mayaUSD 0.38), headless through `mayapy`. The four `parity checks` cases survive the round trip through Maya (4 of 4). `maya/tests/run_maya_tests.py` (run by `tests/test_maya.py` whenever Maya is installed) exports scenes built the way a Maya artist builds them and checks what Unreal gets: standardSurface, aiStandardSurface, openPBRSurface, lambert and blinn, with textures, roughness packed into ORM, per-face assignments, normal maps through bump2d or aiNormalMap, colours converted from Maya's ACEScg rendering space, and area-light size in both directions. CI can't install Maya, so there the package is import-checked against a stubbed `maya` module. |
-| Unreal package | **run inside Unreal Engine 5.8.4**, headless through `UnrealEditor-Cmd`. The four `parity checks` cases import with `import_shot` and pass the level check (4 of 4): actors and transforms, Parity's material instances on the meshes, the ORM texture's settings, the rig sun, and every light's intensity, size and cone matching the file. The 41 Khronos glTF sample models, ingested through Blender 5.3, import and pass the same check (41 of 41), skinned, animated, instanced and multi-material ones included. The only differences left are Unreal dropping zero-area triangles when it builds a mesh (196 in MetalRoughSpheresNoTextures, 6 in DirectionalLight), which draw nothing. CI can't install Unreal, so there the package is import-checked against a stubbed `unreal` module, and `tests/test_no_numpy.py` runs everything the Unreal side calls in `parity` with NumPy unavailable, as it is in Unreal's Python. |
+| Unreal package | **run inside Unreal Engine 5.8.4**, headless through `UnrealEditor-Cmd`. The four `parity checks` cases import with `import_shot` and pass the level check (4 of 4): actors and transforms, Parity's material instances on the meshes, the ORM texture's settings, the rig sun, and every light's intensity, size and cone matching the file. The 41 Khronos glTF sample models, ingested through Blender 5.3, import and pass the same check (41 of 41), skinned, animated, instanced and multi-material ones included. The only differences left are Unreal dropping zero-area triangles when it builds a mesh (196 in MetalRoughSpheresNoTextures, 6 in DirectionalLight), which draw nothing. The material library renders on the look-dev ball and matches the reference renderer (7 of 9 must pass and do; the 2 metals are measured, see [In Unreal](#in-unreal)). CI can't install Unreal, so there the package is import-checked against a stubbed `unreal` module, and `tests/test_no_numpy.py` runs everything the Unreal side calls in `parity` with NumPy unavailable, as it is in Unreal's Python. |
 
 Each Unreal-side transform comes from `parity.convert`. It reproduces the axis convention of Unreal's own USD importer and is tested against hundreds of random rotations. A spawned Blueprint or camera therefore lines up with geometry the engine imported itself.
 
@@ -271,6 +290,7 @@ parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   shading/         NumPy BRDF port, reference renderer, ΔE2000/SSIM compare, WebGL harness
   images.py        texture pixels: read (Pillow, or Blender's loader), pack channels, write PNG
   png.py           dependency-free PNG writer, 8/16-bit (Blender's and Unreal's Python have no Pillow)
+  hdr.py           dependency-free float images: PFM, Radiance HDR (Unreal's look-dev capture and sky)
   sample.py        production-shaped sample data
 shaders/           shared shading library + generator for every target
 maya/parity_maya/  shader, rig, gamedata, export, importer, surfaces (Maya's own shaders), lights, lookdev, ui
@@ -280,6 +300,7 @@ blender/addons/parity_blender/
                    props, materials, gamedata, rig, gpu, engine, export, importer, convert, lookdev, ui
 blender/tests/     in-Blender test runner + interactive viewport check
 unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev
-unreal/tests/      run_unreal_checks.py: the check cases inside Unreal (editor or UnrealEditor-Cmd)
+unreal/tests/      run_unreal_checks.py: the check cases inside Unreal (editor or UnrealEditor-Cmd);
+                   run_unreal_lookdev.py: the material library on the look-dev ball
 docs/DESIGN.md     decisions and trade-offs
 ```

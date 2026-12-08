@@ -58,9 +58,10 @@ def shade_params(mat: ParityMaterial) -> dict:
     )
 
 
-def render_ball(mat: ParityMaterial, rig: LightingRig | None = None, size: int = 256,
-                up_axis: str = "Y", background=BACKGROUND) -> np.ndarray:
-    """Render the material ball; returns float display values in [0, 1], shape (size, size, 3)."""
+def render_ball_hdr(mat: ParityMaterial, rig: LightingRig | None = None, size: int = 256,
+                    up_axis: str = "Y") -> tuple[np.ndarray, np.ndarray]:
+    """The material ball in linear light, before exposure and tonemapping
+    (what Unreal's scene colour holds), and the sphere mask."""
     rig = rig or LightingRig()
     n, mask = ball_normals(size)
     p = shade_params(mat)
@@ -70,6 +71,14 @@ def render_ball(mat: ParityMaterial, rig: LightingRig | None = None, size: int =
                      np.asarray(rig.ground_color, dtype=np.float64), p["base_color"], p["metallic"],
                      p["roughness"], p["specular"], p["ao"], p["emissive"], p["ramp_steps"],
                      p["ramp_softness"], p["shadow_tint"], p["rim_strength"], p["rim_color"])
+    return hdr, mask
+
+
+def render_ball(mat: ParityMaterial, rig: LightingRig | None = None, size: int = 256,
+                up_axis: str = "Y", background=BACKGROUND) -> np.ndarray:
+    """Render the material ball; returns float display values in [0, 1], shape (size, size, 3)."""
+    rig = rig or LightingRig()
+    hdr, mask = render_ball_hdr(mat, rig, size, up_axis)
     img = brdf.tonemap(hdr, rig.exposure)
     img[~mask] = background
     return img

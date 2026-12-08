@@ -3,7 +3,10 @@
 
 Finds mayapy and UnrealEditor-Cmd (or takes their paths), runs
 maya/tests/run_maya_checks.py and unreal/tests/run_unreal_checks.py on the
-cases in DIR, and reads back the results each writes there. Unreal needs a
+cases in DIR, and reads back the results each writes there. Then
+unreal/tests/run_unreal_lookdev.py renders the material library on the
+look-dev ball in Unreal, and the images are compared with the reference
+renderer here (Unreal's Python has no NumPy). Unreal needs a
 project to open, so a throwaway one is written to DIR/_unreal_project with the
 plugins parity_unreal uses. Its derived-data cache stays inside it, which keeps
 the shaders a first run compiles off the profile drive.
@@ -21,6 +24,7 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAYA_SCRIPT = os.path.join(REPO, "maya", "tests", "run_maya_checks.py")
 UNREAL_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_checks.py")
+UNREAL_LOOKDEV_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_lookdev.py")
 
 MAYA_GLOBS = [r"C:\Program Files\Autodesk\Maya*\bin\mayapy.exe",
               "/Applications/Autodesk/maya*/Maya.app/Contents/bin/mayapy",
@@ -152,15 +156,18 @@ def unreal_cache(project_folder: str) -> str:
     return os.path.join(project_folder, "DerivedDataCache").replace("\\", "/")
 
 
-def unreal_command(editor: str, uproject: str, args=()) -> str:
-    """The editor's command line. -ExecutePythonScript takes the script and its
-    arguments as one quoted value, which list2cmdline can't write."""
-    script = UNREAL_SCRIPT.replace("\\", "/")
-    if " " in script:
-        raise RuntimeError(f"Unreal can't run a script from a path with spaces: {script}")
+def unreal_command(editor: str, uproject: str, args=(), script: str | None = None, keep_open: bool = False) -> str:
+    """The editor's command line. The script and its arguments go in as one
+    quoted value, which list2cmdline can't write. -ExecutePythonScript closes
+    the editor two frames after the script returns; a script that needs the
+    editor to keep running frames (keep_open: shader compiles, the sky light)
+    starts with -ExecCmds="py ..." instead and quits the editor itself."""
+    script = (script or UNREAL_SCRIPT).replace("\\", "/")
+    if " " in script or any(" " in a for a in args):
+        raise RuntimeError(f"Unreal can't run a script from a path with spaces: {script} {' '.join(args)}")
     value = " ".join([script, *args])
-    return (f'"{editor}" "{uproject}" -ExecutePythonScript="{value}" '
-            "-unattended -nosplash -nopause -nosound -stdout -FullStdOutLogOutput")
+    start = f'-ExecCmds="py {value}"' if keep_open else f'-ExecutePythonScript="{value}"'
+    return f'"{editor}" "{uproject}" {start} -unattended -nosplash -nopause -nosound -stdout -FullStdOutLogOutput'
 
 
 def app_env(extra: dict | None = None) -> dict:
@@ -220,12 +227,36 @@ def run_unreal(editor: str, checks_dir: str, only=(), timeout: float = UNREAL_TI
     return _results(results, "Unreal", code, seconds, log)
 
 
+def run_unreal_lookdev(editor: str, checks_dir: str, timeout: float = UNREAL_TIMEOUT) -> dict:
+    """Render the material library in Unreal (DIR/lookdev) and compare each
+    image with the reference renderer: results in the same shape as the cases'
+    ({"cases": {material: {"status", ...}}})."""
+    from .shading.compare import judge_unreal_lookdev
+
+    checks_dir = os.path.abspath(checks_dir)
+    out = os.path.join(checks_dir, "lookdev")
+    os.makedirs(out, exist_ok=True)
+    path = _fresh(os.path.join(out, "unreal_lookdev.json"))
+    log = os.path.join(checks_dir, "unreal_lookdev.log")
+    folder = os.path.join(checks_dir, "_unreal_project")
+    project = unreal_project(folder, unreal_version(editor))
+    env = app_env({"UE-LocalDataCachePath": f"{unreal_cache(folder)}/Local"})
+    cmd = unreal_command(editor, project, ["--out", out.replace("\\", "/"), "--quit"], UNREAL_LOOKDEV_SCRIPT,
+                         keep_open=True)
+    code, seconds = _run(cmd, log, env, timeout)
+    results = _results(path, "Unreal", code, seconds, log)
+    if results.get("materials") and not results.get("error"):
+        results["cases"] = judge_unreal_lookdev(results["materials"])
+    return results
+
+
 def passed(results: dict) -> bool:
     cases = results.get("cases") or {}
-    return not results.get("error") and bool(cases) and all(c.get("status") == "PASS" for c in cases.values())
+    return not results.get("error") and bool(cases) and all(c.get("status") in ("PASS", "MEASURED")
+                                                            for c in cases.values())
 
 
-def summary(app: str, results: dict) -> list[str]:
+def summary(app: str, results: dict, what: str = "cases") -> list[str]:
     """One line per case and a line per difference, under a heading with the version."""
     cases = results.get("cases") or {}
     version = results.get(app.lower()) or ""
@@ -234,9 +265,16 @@ def summary(app: str, results: dict) -> list[str]:
         lines = [f"{head}: ERROR {results['error'].strip().splitlines()[-1]}"]
     else:
         ok = sum(c.get("status") == "PASS" for c in cases.values())
-        lines = [f"{head}: {ok} of {len(cases)} cases pass ({results.get('seconds', '?')} s)"]
+        measured = sum(c.get("status") == "MEASURED" for c in cases.values())
+        lines = [f"{head}: {ok} of {len(cases)} {what} pass{f', {measured} measured' if measured else ''}"
+                 f" ({results.get('seconds', '?')} s)"]
     for name, case in cases.items():
-        lines.append(f"  [{case.get('status')}] {name}")
+        line = f"  [{case.get('status')}] {name}"
+        if case.get("shading"):                        # a look-dev material: how far from the reference
+            line += f"  shading ΔE2000 mean {case['shading']['mean_de']:.2f} p99 {case['shading']['p99_de']:.2f}"
+            if case.get("final"):
+                line += f"  |  through Unreal's tonemapper: mean {case['final']['mean_de']:.2f}"
+        lines.append(line)
         lines += [f"      {d}" for d in case.get("differences", [])[:25]]
         if case.get("status") == "ERROR":
             lines.append(f"      {case.get('error')}")

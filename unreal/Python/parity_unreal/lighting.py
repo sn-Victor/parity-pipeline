@@ -30,6 +30,23 @@ def _find_or_spawn(cls, label):
     return a
 
 
+def sun_rotation(to_light) -> unreal.Rotator:
+    """A directional light shines along its +X: point it away from the light
+    (to_light is the direction towards the sun, Unreal world space)."""
+    fx, fy, fz = (-c for c in to_light)
+    return unreal.Rotator(roll=0.0, pitch=math.degrees(math.asin(max(-1.0, min(1.0, fz)))),
+                          yaw=math.degrees(math.atan2(fy, fx)))
+
+
+def set_mpc_values(mpc, rig, to_light) -> None:
+    """The rig's values on the level's instance of the collection (what the
+    stylized master reads while the level runs)."""
+    for name, v in {"SunDirection": to_light, "SunColor": rig.sun_color,
+                    "SkyColor": rig.sky_color, "GroundColor": rig.ground_color}.items():
+        MATERIAL_LIBRARY.set_vector_parameter_value(_world(), mpc, name, linear_color(v))
+    MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, "SunIntensity", rig.sun_intensity)
+
+
 def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
     cfg = cfg or ProjectConfig()
     rig = read_rig(stage)
@@ -51,16 +68,10 @@ def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
                 p.set_editor_property("default_value", rig.sun_intensity)
         set_props(mpc, vector_parameters=vectors, scalar_parameters=scalars)
         EAL.save_loaded_asset(mpc)
-        for name, v in values.items():
-            MATERIAL_LIBRARY.set_vector_parameter_value(_world(), mpc, name, linear_color(v))
-        MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, "SunIntensity", rig.sun_intensity)
+        set_mpc_values(mpc, rig, to_light)
 
-    # A directional light shines along its +X; it should point away from the light.
-    fx, fy, fz = (-c for c in to_light)
-    rot = unreal.Rotator(roll=0.0, pitch=math.degrees(math.asin(max(-1.0, min(1.0, fz)))),
-                         yaw=math.degrees(math.atan2(fy, fx)))
     sun = _find_or_spawn(unreal.DirectionalLight, SUN_LABEL)
-    sun.set_actor_rotation(rot, False)
+    sun.set_actor_rotation(sun_rotation(to_light), False)
     comp = sun.get_component_by_class(unreal.DirectionalLightComponent)
     comp.set_intensity(rig.sun_intensity)
     comp.set_light_color(linear_color(rig.sun_color))

@@ -10,6 +10,7 @@ WebGL...), report how visible the difference is:
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 import numpy as np
@@ -154,3 +155,72 @@ def heatmap(de: np.ndarray, vmax: float = 5.0) -> np.ndarray:
     f = x[..., 0] - i
     rgb = stops[i] * (1 - f[..., None]) + stops[i + 1] * f[..., None]
     return np.round(rgb * 255).astype(np.uint8)
+
+
+# ---------------------------------------------------------------- Unreal look-dev
+def load_pfm(path) -> np.ndarray:
+    """A PFM (parity_unreal.lookdev's linear capture) as (height, width, 3)
+    float64, top row first."""
+    with open(path, "rb") as f:
+        if f.readline().strip() != b"PF":
+            raise ValueError(f"{path}: not an RGB PFM")
+        width, height = (int(v) for v in f.readline().split())
+        order = "<f4" if float(f.readline()) < 0 else ">f4"
+        data = np.frombuffer(f.read(width * height * 12), dtype=order)
+    return data.reshape(height, width, 3)[::-1].astype(np.float64)
+
+
+def compare_unreal(mat, hdr_path, png_path=None, rig=None, up_axis: str = "Y",
+                   erode_px: float = 2.0) -> tuple[CompareResult, CompareResult | None]:
+    """A material's Unreal look-dev capture against the reference render:
+    (shading, final). shading takes Unreal's linear scene colour through the
+    reference's own exposure and tonemap, so it measures the shading alone;
+    final is Unreal's image through its own tonemapper."""
+    from ..schema import LightingRig
+    from . import brdf
+    from .reference import load_png, render_ball, to_uint8
+
+    rig = rig or LightingRig()
+    hdr = load_pfm(hdr_path)
+    size = hdr.shape[0]
+    reference = to_uint8(render_ball(mat, rig, size, up_axis))
+    outside = ~ball_mask(size, 0.0)                # the background isn't compared: keep it out of SSIM/PSNR
+    mask = ball_mask(size, erode_px)
+
+    def against(capture):
+        capture = capture.copy()
+        capture[outside] = reference[outside]
+        return compare(reference, capture, mask=mask)
+
+    shading = against(to_uint8(brdf.tonemap(hdr, rig.exposure)))
+    final = against(load_png(png_path)) if png_path and os.path.exists(png_path) else None
+    return shading, final
+
+
+def gates(mat) -> bool:
+    """Whether a material's Unreal shading must match the reference. The
+    stylized master runs the shared shader code, so it must. The lit master
+    uses the engine's lighting; the shared Lit model reproduces it for
+    dielectrics, but reflects the rig's hemisphere as a smooth sky-to-ground
+    gradient where Unreal's sky light reflects its horizon, so metals (whose
+    look is that reflection) are measured, not failed."""
+    return mat.shading_model_index > 0.5 or float(mat.get("metallic")) < 0.5
+
+
+def judge_unreal_lookdev(materials: dict, rig=None) -> dict:
+    """{name: {"values", "hdr", "png"}} as run_unreal_lookdev.py writes them ->
+    {name: {"status", "shading", "final"}}: PASS / FAIL where gates(), else
+    MEASURED; MISSING when Unreal wrote no image."""
+    from ..materials import ParityMaterial
+
+    out = {}
+    for name, entry in materials.items():
+        mat = ParityMaterial(name, dict(entry.get("values", {})))
+        if not entry.get("hdr") or not os.path.exists(entry["hdr"]):
+            out[name] = {"status": "MISSING"}
+            continue
+        shading, final = compare_unreal(mat, entry["hdr"], entry.get("png"), rig)
+        status = ("PASS" if shading.passed else "FAIL") if gates(mat) else "MEASURED"
+        out[name] = {"status": status, "shading_model": "stylized" if mat.shading_model_index > 0.5 else "lit",
+                     "shading": shading.as_dict(), "final": final.as_dict() if final else None}
+    return out

@@ -103,3 +103,49 @@ def test_z_up_rig_matches_y_up_rig():
 def test_ball_normals_unit_length():
     n, mask = ball_normals(33)
     assert np.allclose(np.linalg.norm(n[mask], axis=-1), 1.0)
+
+
+# ------------------------------------------------------------- Unreal look-dev
+def _capture(tmp_path, name, mat, scale=1.0, size=64):
+    """What parity_unreal.lookdev writes: the linear ball as a PFM, top row first."""
+    from parity.hdr import write_pfm
+    from parity.shading.reference import render_ball_hdr
+    hdr, _mask = render_ball_hdr(mat, LightingRig(), size)
+    path = tmp_path / f"{name}_unreal_hdr.pfm"
+    write_pfm(path, size, size, (hdr * scale).astype(np.float32).ravel().tolist())
+    return str(path)
+
+
+def test_an_unreal_capture_of_the_reference_shading_passes_and_a_brighter_one_fails(tmp_path):
+    from parity.shading.compare import compare_unreal
+    mat = ParityMaterial("toon", {"shadingModel": "stylized", "baseColor": (0.85, 0.2, 0.15), "rampSteps": 2.0})
+    shading, final = compare_unreal(mat, _capture(tmp_path, "same", mat))
+    assert shading.passed and shading.mean_de < 0.05 and final is None
+    shading, _ = compare_unreal(mat, _capture(tmp_path, "bright", mat, scale=1.3))
+    assert not shading.passed
+
+
+def test_the_linear_reference_tonemapped_is_the_reference_render():
+    from parity.shading.reference import render_ball_hdr
+    mat = ParityMaterial("m", {"baseColor": (0.3, 0.6, 0.2)})
+    hdr, mask = render_ball_hdr(mat, size=32)
+    assert np.allclose(brdf.tonemap(hdr, LightingRig().exposure)[mask], render_ball(mat, size=32)[mask])
+
+
+def test_unreal_lookdev_gates_stylized_and_dielectrics_and_measures_metals(tmp_path):
+    from parity.shading.compare import gates, judge_unreal_lookdev
+    toon = {"shadingModel": "stylized", "baseColor": (0.3, 0.7, 0.4)}
+    gold = {"baseColor": (1.0, 0.77, 0.34), "metallic": 1.0, "roughness": 0.3}
+    clay = {"baseColor": (0.6, 0.45, 0.35), "roughness": 1.0}
+    assert gates(ParityMaterial("t", toon)) and gates(ParityMaterial("c", clay)) and not gates(ParityMaterial("g", gold))
+    entries = {
+        "toon": {"values": toon, "hdr": _capture(tmp_path, "toon", ParityMaterial("toon", toon))},
+        "clay": {"values": clay, "hdr": _capture(tmp_path, "clay", ParityMaterial("clay", clay), scale=1.5)},
+        "gold": {"values": gold, "hdr": _capture(tmp_path, "gold", ParityMaterial("gold", gold), scale=1.5)},
+        "lost": {"values": clay, "hdr": str(tmp_path / "nothing.pfm")},
+    }
+    out = judge_unreal_lookdev(entries)
+    assert out["toon"]["status"] == "PASS" and out["toon"]["shading_model"] == "stylized"
+    assert out["clay"]["status"] == "FAIL"           # a dielectric that's off fails
+    assert out["gold"]["status"] == "MEASURED"       # a metal is reported, whatever it measures
+    assert out["lost"]["status"] == "MISSING"

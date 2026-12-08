@@ -308,6 +308,11 @@ def cmd_checks(args) -> int:
         results = run(exe, args.output, args.only)
         print("\n".join(apps.summary(app, results)), flush=True)
         ok = ok and apps.passed(results)
+        if app == "Unreal" and "lookdev" not in args.skip and not args.only:
+            print("Unreal: rendering the material library on the look-dev ball", flush=True)
+            results = apps.run_unreal_lookdev(exe, args.output)
+            print("\n".join(apps.summary("Unreal", results, "look-dev materials")), flush=True)
+            ok = ok and apps.passed(results)
     return 0 if ok else 1
 
 
@@ -408,7 +413,8 @@ def main(argv=None) -> int:
     p.add_argument("--maya", help="the mayapy to run them with (implies --run)")
     p.add_argument("--unreal", help="the UnrealEditor-Cmd to run them with (implies --run)")
     p.add_argument("--only", action="append", default=[], metavar="CASE", help="run only this case (repeatable)")
-    p.add_argument("--skip", action="append", default=[], choices=("maya", "unreal"), help="don't run in this one")
+    p.add_argument("--skip", action="append", default=[], choices=("maya", "unreal", "lookdev"),
+                   help="don't run in this one (lookdev: Unreal's material-ball renders)")
     p.set_defaults(fn=cmd_checks)
 
     p = sub.add_parser("sample", help="write the sample assets and shots")

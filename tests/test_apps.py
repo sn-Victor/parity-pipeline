@@ -172,3 +172,24 @@ def test_cli_runs_the_cases_in_the_applications(tmp_path, monkeypatch, capsys):
     assert "Maya 2027: 2 of 2 cases pass" in out and "Unreal" not in out.split("Maya:")[-1]
     assert main(["checks", out_dir, "--run", "--maya", sys.executable]) == 1          # no Unreal here
     assert "Unreal: not installed here" in capsys.readouterr().out
+
+
+def test_a_script_that_needs_frames_starts_with_exec_cmds_so_the_editor_stays_open():
+    cmd = apps.unreal_command("C:/UE/UnrealEditor-Cmd.exe", "F:/p/ParityChecks.uproject", ["--out", "F:/c/lookdev", "--quit"],
+                              apps.UNREAL_LOOKDEV_SCRIPT, keep_open=True)
+    script = apps.UNREAL_LOOKDEV_SCRIPT.replace("\\", "/")
+    assert f'-ExecCmds="py {script} --out F:/c/lookdev --quit"' in cmd and "-ExecutePythonScript" not in cmd
+    with pytest.raises(RuntimeError, match="spaces"):
+        apps.unreal_command("UnrealEditor-Cmd.exe", "p.uproject", ["--out", "F:/a folder"], keep_open=True)
+
+
+def test_measured_look_dev_materials_dont_fail_the_run():
+    results = {"unreal": "5.8", "seconds": 1, "cases": {
+        "toon": {"status": "PASS", "shading": {"mean_de": 0.1, "p99_de": 0.5}, "final": {"mean_de": 9.0}},
+        "gold": {"status": "MEASURED", "shading": {"mean_de": 4.7, "p99_de": 10.1}, "final": None}}}
+    assert apps.passed(results)
+    lines = apps.summary("Unreal", results, "look-dev materials")
+    assert lines[0] == "Unreal 5.8: 1 of 2 look-dev materials pass, 1 measured (1 s)"
+    assert lines[1].startswith("  [PASS] toon  shading ΔE2000 mean 0.10 p99 0.50") and "tonemapper: mean 9.00" in lines[1]
+    results["cases"]["toon"]["status"] = "FAIL"
+    assert not apps.passed(results)

@@ -154,7 +154,14 @@ def build_stylized(folder: str, mpc, force=False):
     i = _inputs(g)
 
     def coll(name):
-        return g.node(unreal.MaterialExpressionCollectionParameter, -900, collection=mpc, parameter_name=name)
+        param = g.node(unreal.MaterialExpressionCollectionParameter, -1050, collection=mpc, parameter_name=name)
+        if name not in MPC_VECTORS:
+            return param
+        # A vector parameter is float4 with alpha 1: normalising SunDirection as it
+        # is gives a light vector of length 0.71, which moves every band and highlight.
+        rgb = g.node(unreal.MaterialExpressionComponentMask, -900, r=True, g=True, b=True, a=False)
+        MEL.connect_material_expressions(param, "", rgb, "")
+        return rgb
 
     to_world = g.node(unreal.MaterialExpressionTransform, -600,
                       transform_source_type=unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_TANGENT,
