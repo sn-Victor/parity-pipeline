@@ -42,7 +42,7 @@ from parity.hdr import write_pfm
 from parity.schema import LightingRig
 
 from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, linear_color, log, set_props, warn
-from .lighting import set_mpc_values, set_sky, sun_rotation
+from .lighting import set_mpc_values, set_sky, set_tonemapper, sun_rotation
 
 ORIGIN = unreal.Vector(0.0, 0.0, 100000.0)   # 1 km above the level
 BALL_RADIUS = 50.0                           # cm; the orthographic view is one ball wide
@@ -102,9 +102,10 @@ def _channel(comp) -> None:
     set_props(comp, lighting_channels=channels)
 
 
-def _post_process(comp, exposure: float) -> None:
+def _post_process(comp, exposure: float, cfg: ProjectConfig) -> None:
     """Manual exposure at the rig's EV; nothing on top of the shading that the
-    reference doesn't have (no Lumen, AO, bloom, vignette, lens flares)."""
+    reference doesn't have (no Lumen, AO, bloom, vignette, lens flares); the
+    tonemapper an imported level gets (lighting.set_tonemapper)."""
     pps = comp.get_editor_property("post_process_settings")
     values = dict(auto_exposure_method=unreal.AutoExposureMethod.AEM_MANUAL, auto_exposure_bias=exposure,
                   auto_exposure_apply_physical_camera_exposure=False,
@@ -113,6 +114,7 @@ def _post_process(comp, exposure: float) -> None:
                   bloom_intensity=0.0, vignette_intensity=0.0, lens_flare_intensity=0.0, motion_blur_amount=0.0)
     for key, value in values.items():
         set_props(pps, **{f"override_{key}": True, key: value})
+    set_tonemapper(pps, cfg)
     set_props(comp, post_process_settings=pps)
 
 
@@ -143,7 +145,7 @@ class LookdevScene:
         world = _world()
         self.saved = (mpc, {n: MATERIAL_LIBRARY.get_vector_parameter_value(world, mpc, n)
                             for n in ("SunDirection", "SunColor", "SkyColor", "GroundColor")},
-                      MATERIAL_LIBRARY.get_scalar_parameter_value(world, mpc, "SunIntensity"))
+                      {n: MATERIAL_LIBRARY.get_scalar_parameter_value(world, mpc, n) for n in ("SunIntensity", "Exposure")})
         set_mpc_values(mpc, rig, to_light)
 
         sun = self._spawn(unreal.DirectionalLight, ORIGIN, sun_rotation(to_light))
@@ -177,7 +179,7 @@ class LookdevScene:
                   primitive_render_mode=unreal.SceneCapturePrimitiveRenderMode.PRM_USE_SHOW_ONLY_LIST)
         # show_only_actors can't be set from Python (template-only property): use the function
         self.camera.show_only_actor_components(ball)
-        _post_process(self.camera, rig.exposure)
+        _post_process(self.camera, rig.exposure, self.cfg)
         self.recapture()
         return self
 
@@ -210,10 +212,11 @@ class LookdevScene:
             actor_subsystem().destroy_actor(actor)
         self.actors = []
         if self.saved:
-            mpc, vectors, intensity = self.saved
+            mpc, vectors, scalars = self.saved
             for name, value in vectors.items():
                 MATERIAL_LIBRARY.set_vector_parameter_value(_world(), mpc, name, value)
-            MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, "SunIntensity", intensity)
+            for name, value in scalars.items():
+                MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, name, value)
             self.saved = None
 
 
@@ -234,7 +237,12 @@ def capture_materials(materials, out_dir: str, size: int = 256, rig: LightingRig
         if time.time() - state["t0"] < settle_seconds or state["ticks"] < 30:
             return
         if not state["ready"]:
-            # shaders and the cubemap's texture are compiled; give the sky light frames to process it
+            # A capture asks for the shaders it needs (the post-process tonemapper is
+            # compiled only when a view first uses it, and a capture taken before then
+            # silently goes without it); then everything asked for is compiled, and
+            # the sky light gets frames to process its cubemap.
+            import tempfile
+            scene.capture(materials[0], tempfile.gettempdir(), "parity_lookdev_warmup", 16)
             unreal.AutomationLibrary.finish_loading_before_screenshot()
             scene.recapture()
             state.update(ready=True, t0=time.time(), ticks=0)

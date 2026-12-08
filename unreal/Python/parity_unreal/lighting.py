@@ -1,6 +1,7 @@
 """The shared lighting rig in Unreal: MPC_ParityLighting (drives the stylized
-master), a directional light and a sky light (drive the lit master), and
-manual exposure.
+master), a directional light and a sky light (drive the lit master), and a
+post-process volume with manual exposure and, unless the project keeps the
+engine's (unreal_tonemapper = "engine"), the viewports' tonemapper.
 
 The sky light's cubemap is the rig's SkyColor above the horizon and
 GroundColor below. That environment's irradiance is exactly the hemi(N)
@@ -54,6 +55,25 @@ def set_mpc_values(mpc, rig, to_light) -> None:
                     "SkyColor": rig.sky_color, "GroundColor": rig.ground_color}.items():
         MATERIAL_LIBRARY.set_vector_parameter_value(_world(), mpc, name, linear_color(v))
     MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, "SunIntensity", rig.sun_intensity)
+    MATERIAL_LIBRARY.set_scalar_parameter_value(_world(), mpc, "Exposure", rig.exposure)
+
+
+def set_tonemapper(settings, cfg: ProjectConfig | None = None) -> None:
+    """Post-process settings get PP_ParityTonemap (the viewports' tonemapper, in
+    the replacing-the-tonemapper slot) with cfg.unreal_tonemapper "parity", or
+    keep Unreal's filmic one with "engine"."""
+    cfg = cfg or ProjectConfig()
+    entries = []
+    if cfg.unreal_tonemapper == "parity":
+        material = EAL.load_asset(cfg.tonemap_material)
+        if material is None:
+            raise RuntimeError(f"{cfg.tonemap_material} missing: run parity_unreal.build_masters()")
+        entry = unreal.WeightedBlendable()
+        set_props(entry, weight=1.0, object=material)
+        entries.append(entry)
+    blendables = unreal.WeightedBlendables()
+    set_props(blendables, array=entries)
+    set_props(settings, weighted_blendables=blendables)
 
 
 def hemisphere_cubemap(rig, cfg: ProjectConfig | None = None):
@@ -105,8 +125,9 @@ def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
                 p.set_editor_property("default_value", linear_color(values[name]))
         scalars = mpc.get_editor_property("scalar_parameters")
         for p in scalars:
-            if str(p.get_editor_property("parameter_name")) == "SunIntensity":
-                p.set_editor_property("default_value", rig.sun_intensity)
+            name = str(p.get_editor_property("parameter_name"))
+            if name in ("SunIntensity", "Exposure"):
+                p.set_editor_property("default_value", rig.sun_intensity if name == "SunIntensity" else rig.exposure)
         set_props(mpc, vector_parameters=vectors, scalar_parameters=scalars)
         EAL.save_loaded_asset(mpc)
         set_mpc_values(mpc, rig, to_light)
@@ -125,6 +146,7 @@ def apply_rig(stage: Usd.Stage, cfg: ProjectConfig | None = None) -> dict:
               override_auto_exposure_bias=True, auto_exposure_bias=rig.exposure,
               override_auto_exposure_apply_physical_camera_exposure=True,
               auto_exposure_apply_physical_camera_exposure=False)
+    set_tonemapper(s, cfg)
     set_props(ppv, settings=s)
 
     sky = _find_or_spawn(unreal.SkyLight, SKY_LABEL)

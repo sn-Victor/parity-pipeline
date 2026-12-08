@@ -224,6 +224,28 @@ def build_unreal_custom() -> str:
     )
 
 
+UNREAL_TONEMAP_INPUTS = [("HDR", "float3"), ("ExposureEV", "float")]
+
+
+def unreal_tonemap_call() -> str:
+    return "return ParityLib_.Parity_Tonemap(HDR, ExposureEV);\n"
+
+
+def build_unreal_tonemap() -> str:
+    """Body of the Custom node in PP_ParityTonemap, the post-process material
+    that replaces Unreal's tonemapper with the viewports' Parity_Tonemap, so the
+    game's final image is the one Maya and Blender show."""
+    return (
+        HEADER
+        + "// Unreal material Custom node body (post process, replacing the tonemapper). Inputs: "
+        + ", ".join(n for n, _ in UNREAL_TONEMAP_INPUTS)
+        + "\nstruct ParityLib\n{\n"
+        + library()
+        + "\n};\nParityLib ParityLib_;\n"
+        + unreal_tonemap_call()
+    )
+
+
 # -------------------------------------------------------------------------- WebGL
 def build_webgl() -> str:
     """Fragment shader for the headless WebGL2 parity test: an orthographic
@@ -398,6 +420,7 @@ def build_blender() -> str:
 TARGETS = {
     "parity_viewport.ogsfx": build_ogsfx,
     "ParityShade.custom.hlsl": build_unreal_custom,
+    "ParityTonemap.custom.hlsl": build_unreal_tonemap,
     "parity_webgl.frag": build_webgl,
     "parity_blender.glsl": build_blender,
 }
@@ -438,6 +461,12 @@ def compile_checks() -> list[tuple[str, bool, str]]:
             + "float4 main() : SV_Target { return float4(CustomExpression("
             + ", ".join("float3(0,0,1)" if k == "float3" else "0.5" for _, _, k in UNREAL_INPUTS)
             + "), 1.0); }\n"
+        ),
+        "unreal_tonemap.hlsl": (
+            "struct ParityLib\n{\n" + lib + "\n};\n"
+            + "float3 CustomExpression(" + ", ".join(f"{kind} {name}" for name, kind in UNREAL_TONEMAP_INPUTS)
+            + ")\n{\n    ParityLib ParityLib_;\n    " + unreal_tonemap_call() + "}\n"
+            + "float4 main() : SV_Target { return float4(CustomExpression(float3(0.5, 0.5, 0.5), -1.0), 1.0); }\n"
         ),
     }
     # Blender: the interface section declared the way GPUShaderCreateInfo does, as desktop GLSL 4.30

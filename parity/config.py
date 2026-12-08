@@ -27,6 +27,16 @@ class ProjectConfig:
     master_lit: str = "/Game/Parity/Materials/M_Parity_Lit"
     master_stylized: str = "/Game/Parity/Materials/M_Parity_Stylized"
     lighting_mpc: str = "/Game/Parity/Materials/MPC_ParityLighting"
+    # "parity": the rig's post-process volume replaces Unreal's tonemapper with the
+    # one the DCC viewports use (PP_ParityTonemap), so the game's final image is
+    # theirs. "engine": keep Unreal's filmic tonemapper (a mean dE2000 of 3.5-15
+    # from the viewports on the material library, measured in Unreal 5.8).
+    unreal_tonemapper: str = "parity"
+    tonemap_material: str = "/Game/Parity/Materials/PP_ParityTonemap"
+
+    def __post_init__(self):
+        if self.unreal_tonemapper not in ("parity", "engine"):
+            raise ValueError(f"unreal_tonemapper must be 'parity' or 'engine', not {self.unreal_tonemapper!r}")
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> ProjectConfig:

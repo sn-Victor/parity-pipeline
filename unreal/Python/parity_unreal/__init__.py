@@ -29,6 +29,7 @@ if REPO not in sys.path:
     sys.path.append(REPO)
 
 CUSTOM_NODE_HLSL = os.path.join(REPO, "shaders", "build", "ParityShade.custom.hlsl")
+CUSTOM_TONEMAP_HLSL = os.path.join(REPO, "shaders", "build", "ParityTonemap.custom.hlsl")
 
 
 def build_masters(force: bool = False):

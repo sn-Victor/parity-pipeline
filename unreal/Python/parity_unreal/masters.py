@@ -4,7 +4,9 @@
                       material; the Maya viewport reimplements UE's Default Lit BRDF.
   M_Parity_Stylized   Unlit + Custom node running the *same generated HLSL* the Maya
                       viewport runs as GLSL, lit from MPC_ParityLighting: exact 1:1.
-  MPC_ParityLighting  SunDirection, SunColor, SunIntensity, SkyColor, GroundColor.
+  MPC_ParityLighting  SunDirection, SunColor, SunIntensity, SkyColor, GroundColor, Exposure.
+  PP_ParityTonemap    post process replacing Unreal's tonemapper with the viewports'
+                      Parity_Tonemap (the same generated HLSL), at the rig's Exposure.
 
 Parameter names are the USD contract names, so a Material Instance is filled
 by copying the contract (parity_unreal.materials).
@@ -15,13 +17,13 @@ import unreal
 
 from parity.config import ProjectConfig
 
-from . import CUSTOM_NODE_HLSL
+from . import CUSTOM_NODE_HLSL, CUSTOM_TONEMAP_HLSL
 from .compat import MEL, EAL, get_or_create, log, set_props
 from .textures import default_textures
 
 MPC_VECTORS = {"SunDirection": (0.45, -0.5, 0.75), "SunColor": (1.0, 0.96, 0.9),
                "SkyColor": (0.35, 0.45, 0.65), "GroundColor": (0.15, 0.13, 0.12)}
-MPC_SCALARS = {"SunIntensity": 3.2}
+MPC_SCALARS = {"SunIntensity": 3.2, "Exposure": -1.0}
 
 SCALARS = {"metallic": 0.0, "roughness": 0.5, "specular": 0.5, "emissiveIntensity": 1.0,
            "rampSteps": 2.0, "rampSoftness": 0.08, "rimStrength": 0.0, "opacity": 1.0}
@@ -120,8 +122,8 @@ def build_lit(folder: str, force=False):
     return mat
 
 
-def _custom_code() -> str:
-    with open(CUSTOM_NODE_HLSL) as f:
+def _custom_code(path: str = CUSTOM_NODE_HLSL) -> str:
+    with open(path) as f:
         return "".join(line for line in f if not line.startswith("// GENERATED"))
 
 
@@ -206,8 +208,47 @@ def build_stylized(folder: str, mpc, force=False):
     return mat
 
 
+def build_tonemap(path: str, mpc, force=False):
+    """Post process in the replacing-the-tonemapper slot: the linear scene
+    colour (pre-exposure divided out) through Parity_Tonemap at the rig's
+    Exposure, written as the final display image."""
+    folder, name = path.rsplit("/", 1)
+    mat, created = get_or_create(name, folder, unreal.Material, unreal.MaterialFactoryNew())
+    if not created and not force:
+        return mat
+    MEL.delete_all_material_expressions(mat)
+    set_props(mat, material_domain=unreal.MaterialDomain.MD_POST_PROCESS,
+              blendable_location=unreal.BlendableLocation.BL_REPLACING_TONEMAPPER)
+    g = _Graph(mat)
+    scene = g.node(unreal.MaterialExpressionSceneTexture, -900,
+                   scene_texture_id=unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    rgb = g.node(unreal.MaterialExpressionComponentMask, -750, r=True, g=True, b=True, a=False)
+    MEL.connect_material_expressions(scene, "Color", rgb, "")
+    pre = g.node(unreal.MaterialExpressionViewProperty, -750, property=unreal.MaterialExposedViewProperty.MEVP_PRE_EXPOSURE)
+    linear = g.node(unreal.MaterialExpressionDivide, -550)
+    MEL.connect_material_expressions(rgb, "", linear, "A")
+    MEL.connect_material_expressions(pre, "", linear, "B")
+    exposure = g.node(unreal.MaterialExpressionCollectionParameter, -750, collection=mpc, parameter_name="Exposure")
+    custom = g.node(unreal.MaterialExpressionCustom, -250, code=_custom_code(CUSTOM_TONEMAP_HLSL),
+                    output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3, description="Parity_Tonemap")
+    ins = []
+    for input_name in ("HDR", "ExposureEV"):
+        ci = unreal.CustomInput()
+        ci.set_editor_property("input_name", input_name)
+        ins.append(ci)
+    set_props(custom, inputs=ins)
+    MEL.connect_material_expressions(linear, "", custom, "HDR")
+    MEL.connect_material_expressions(exposure, "", custom, "ExposureEV")
+    g.connect(custom, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    MEL.recompile_material(mat)
+    EAL.save_loaded_asset(mat)
+    log(f"built {mat.get_path_name()}")
+    return mat
+
+
 def build_all(force: bool = False, config: ProjectConfig | None = None):
     cfg = config or ProjectConfig()
     folder = cfg.master_lit.rsplit("/", 1)[0]
     mpc = build_mpc(cfg.lighting_mpc)
-    return {"lit": build_lit(folder, force), "stylized": build_stylized(folder, mpc, force), "mpc": mpc}
+    return {"lit": build_lit(folder, force), "stylized": build_stylized(folder, mpc, force), "mpc": mpc,
+            "tonemap": build_tonemap(cfg.tonemap_material, mpc, force)}
