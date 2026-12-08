@@ -66,14 +66,22 @@ def _horizontal_fov(cine) -> float:
 
 
 def render_sequence(sequence, out_dir: str, width: int = 960, height: int = 540, frames=None,
-                    exposure: float = -1.0, on_done=None):
+                    exposure: float = -1.0, on_done=None, camera_at=None, linear: bool = True,
+                    prefix: str = "unreal"):
     """Render each frame of sequence (an asset or its path) into out_dir.
-    frames defaults to the playback range."""
+    frames defaults to the playback range. camera_at(frame) names the camera
+    when the sequence cuts between shots' cameras (an edit); by default it is
+    the sequence's camera cut. linear=False skips the linear capture."""
     sequence = EAL.load_asset(sequence) if isinstance(sequence, str) else sequence
     os.makedirs(out_dir, exist_ok=True)
     frames = list(frames or range(sequence.get_playback_start(), sequence.get_playback_end()))
     LSE.open_level_sequence(sequence)
-    camera = cut_camera(sequence)
+    if camera_at is None:
+        fixed = cut_camera(sequence)
+
+        def camera_at(_frame):
+            return fixed
+    camera = camera_at(frames[0])
     cap = actor_subsystem().spawn_actor_from_class(unreal.SceneCapture2D, camera.get_actor_location())
     comp = cap.capture_component2d
     set_props(comp, capture_every_frame=False, capture_on_movement=False,
@@ -87,17 +95,19 @@ def render_sequence(sequence, out_dir: str, width: int = 960, height: int = 540,
     state = {"i": 0, "phase": "warm", "ticks": 0, "written": []}
 
     def shoot(frame):
-        cap.set_actor_location_and_rotation(camera.get_actor_location(), camera.get_actor_rotation(), False, False)
-        set_props(comp, fov_angle=_horizontal_fov(camera))
-        set_props(comp, texture_target=hdr, capture_source=unreal.SceneCaptureSource.SCS_SCENE_COLOR_HDR)
-        comp.capture_scene()
-        values = array.array("f")
-        for c in unreal.RenderingLibrary.read_render_target_raw(world, hdr, False):
-            values.extend((c.r, c.g, c.b))
-        write_pfm(os.path.join(out_dir, f"unreal_hdr.{frame}.pfm"), width, height, values)
+        cam = camera_at(frame if frame != "warmup" else frames[0])
+        cap.set_actor_location_and_rotation(cam.get_actor_location(), cam.get_actor_rotation(), False, False)
+        set_props(comp, fov_angle=_horizontal_fov(cam))
+        if linear:
+            set_props(comp, texture_target=hdr, capture_source=unreal.SceneCaptureSource.SCS_SCENE_COLOR_HDR)
+            comp.capture_scene()
+            values = array.array("f")
+            for c in unreal.RenderingLibrary.read_render_target_raw(world, hdr, False):
+                values.extend((c.r, c.g, c.b))
+            write_pfm(os.path.join(out_dir, f"{prefix}_hdr.{frame}.pfm"), width, height, values)
         set_props(comp, texture_target=ldr, capture_source=unreal.SceneCaptureSource.SCS_FINAL_COLOR_LDR)
         comp.capture_scene()
-        unreal.RenderingLibrary.export_render_target(world, ldr, out_dir, f"unreal.{frame}.png")
+        unreal.RenderingLibrary.export_render_target(world, ldr, out_dir, f"{prefix}.{frame}.png")
         state["written"].append(frame)
 
     def finish(error=None):
@@ -123,7 +133,7 @@ def render_sequence(sequence, out_dir: str, width: int = 960, height: int = 540,
                 elif state["ticks"] == 2:
                     shoot("warmup")
                     state["written"].pop()
-                    for name in ("unreal.warmup.png", "unreal_hdr.warmup.pfm"):
+                    for name in (f"{prefix}.warmup.png", f"{prefix}_hdr.warmup.pfm"):
                         if os.path.exists(os.path.join(out_dir, name)):
                             os.remove(os.path.join(out_dir, name))
                     unreal.AutomationLibrary.finish_loading_before_screenshot()

@@ -194,6 +194,24 @@ The first review of that shot was 7.8 ΔE and found five bugs, all fixed:
 
 `--frames FIRST-LAST`, `--size WxH`, `--unreal-project DIR` (reuse a project's compiled shaders) and `--no-render` (rebuild the review from the frames there) narrow the run. The video needs ffmpeg: `pip install imageio-ffmpeg`, or one on `PATH`.
 
+## An edit to a master sequence: `parity edit`
+
+```
+parity edit edit/sq01_cut.edl --shots shots -o edit/out --run
+```
+
+reads an edit with OpenTimelineIO (`.otio`, or a CMX 3600 `.edl` through its adapter: `pip install -e ".[editorial]"`) into a cut list: each clip's shot file (its media reference, or the clip name found as `<name>.usda` under `--shots`), the frames of the shot it uses in the shot's own numbering (EDL source timecode 00:00:41:17 at 24 fps is frame 1001) and its place in the edit. A cut that names no shot, or uses frames outside its shot, is reported before anything is built. With `--run`, Unreal imports the first shot whole (set, materials, game data, rig, animation), gives every shot its camera sequence, and builds a master Level Sequence with a Cinematic Shot Track: a section per cut at its record position, playing its shot from its first source frame. Then it checks and renders it:
+
+![Three cuts of the sample edit, rendered by Unreal](docs/images/edit_frames.png)
+
+*The sample's three-cut edit in Unreal 5.8: a wide on sh010, the reverse on sh030, back to sh010 as the door opens. Every frame carries its record timecode, cut, shot and source frame, over the cut strip.*
+
+- The master's sections read back as the cut list (shot, record range, first source frame).
+- Stepping the master in Sequencer puts each cut's camera where its shot's own camera bake has it at the matching source frame, at the first, middle and last frame of every cut. On the sample: 9 checks, 0.00 cm off. With the source offset left out, cut 3's camera is 2 to 3 m off and the check fails.
+- The edit is rendered frame by frame through the camera of the cut each frame is in, into `edit.mp4`.
+
+Shots in one edit share their set, as angles on a scene do, so later shots bring their cameras rather than a second copy of the set; their own object animation isn't imported yet.
+
 ## Validation
 
 ```
@@ -210,7 +228,7 @@ $ parity validate shots/sq01/sh020/sh020.usda --fix --fix-layer sh020_fixes.usda
 
 ```bash
 pip install -e ".[dev]"
-parity sample demo                                        # assets, textures, a layered shot and a broken shot
+parity sample demo                                        # assets, textures, two shots on one set, an edit, a broken shot
 parity validate demo/shots/sq01/sh010/sh010.usda          # exit 1 on errors: use as a CI or publish gate
 parity inspect  demo/shots/sq01/sh010/sh010.usda          # prim tree with materials and game data
 parity diff     old.usda new.usda                         # semantic diff: keys, values, bindings, prims
@@ -223,6 +241,7 @@ parity reference demo/shots/sq01/sh010/sh010.usda -o ref  # golden material ball
 parity compare ref/MI_Crate.png capture.png --mask-ball --heatmap diff.png
 parity gpu-check                                          # generated GLSL vs reference on the GPU
 parity review demo/shots/sq01/sh010/sh010.usda -o review  # Maya next to Unreal, frame by frame, as a video
+parity edit demo/edit/sq01_cut.edl --shots demo/shots -o cut --run   # an edit -> a master sequence in Unreal
 python shaders/build_shaders.py --check                   # regenerate + compile every shader target
 pytest
 ```
@@ -324,6 +343,7 @@ parity/            core (pure Python + pxr; NumPy for rebase and shading only)
   ingest.py        any DCC's USD (or FBX/glTF/... via Blender) → the contract: `parity ingest`
   checks.py        the cases the in-app checks run: `parity checks`
   review.py        Maya next to Unreal, frame by frame, as a video: `parity review`
+  editorial.py     an edit (OTIO, EDL) -> the cut list a master sequence is built from: `parity edit`
   apps.py          finds Maya and Unreal and runs those checks in them: `parity checks --run`
   manifest.py      what Unreal will receive; diffing two manifests is `parity match`
   cameras.py       shot info, camera bake, Euler unwrapping
@@ -343,11 +363,12 @@ maya/tests/        run_maya_checks.py: the check cases inside Maya (mayapy or th
 blender/addons/parity_blender/
                    props, materials, gamedata, rig, gpu, engine, export, importer, convert, lookdev, ui
 blender/tests/     in-Blender test runner + interactive viewport check
-unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev, playblast, panel
+unreal/Python/     parity_unreal: masters, materials, textures, gameplay, matching, lighting, cinematics, importer, verify, lookdev, playblast, panel, editorial
 unreal/Plugins/    ParityTools: C++/Slate editor plugin, the Shot Validation panel
 unreal/tests/      run_unreal_checks.py: the check cases inside Unreal (editor or UnrealEditor-Cmd);
                    run_unreal_lookdev.py: the material library on the look-dev ball;
                    run_unreal_playblast.py: a shot's Level Sequence frame by frame, for `parity review`;
-                   run_unreal_plugin.py: the ParityTools plugin's library and panel
+                   run_unreal_plugin.py: the ParityTools plugin's library and panel;
+                   run_unreal_edit.py: an edit's master sequence, checked and rendered
 docs/DESIGN.md     decisions and trade-offs
 ```

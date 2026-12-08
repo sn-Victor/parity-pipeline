@@ -343,6 +343,46 @@ def _shot_broken(out: Path):
     stage.Save()
 
 
+def _shot_sh030(out: Path):
+    """A second angle on sh010's set: a low push-in on the door, frames 1001-1048.
+    It shares sh010's layout and lighting layers and has its own camera layer."""
+    shot_dir = out / "shots" / "sq01" / "sh030"
+    _layer(shot_dir / "anim.usda").Save()
+    stage = Usd.Stage.CreateNew(str(shot_dir / "sh030.usda"))
+    stage.GetRootLayer().subLayerPaths = ["../sh010/lighting.usda", "anim.usda", "../sh010/layout.usda"]
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+    stage.SetTimeCodesPerSecond(FPS)
+    stage.SetFramesPerSecond(FPS)
+    stage.SetStartTimeCode(1001)
+    stage.SetEndTimeCode(1048)
+    stage.GetRootLayer().customLayerData = {SHOT_LAYER_KEY: {
+        "shot": "sh030", "sequence": "sq01", "schemaVersion": SCHEMA_VERSION, "camera": "/World/Cameras/ShotCam"}}
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/World").GetPrim())
+    stage.SetEditTarget(Usd.EditTarget(Sdf.Layer.FindOrOpen(str(shot_dir / "anim.usda"))))
+    UsdGeom.Xform.Define(stage, "/World/Cameras")
+    cam = UsdGeom.Camera.Define(stage, "/World/Cameras/ShotCam")
+    cam.GetPrim().CreateAttribute(SHOT_CAMERA_ATTR, Sdf.ValueTypeNames.Bool, custom=True).Set(True)
+    cam.CreateHorizontalApertureAttr(36.0)
+    cam.CreateVerticalApertureAttr(20.25)
+    cam.CreateClippingRangeAttr(Gf.Vec2f(5.0, 100000.0))
+    translate, rotate = cam.AddTranslateOp(), cam.AddRotateXYZOp()
+    cam.CreateFocalLengthAttr(35.0)
+    for f in range(1001, 1049):
+        t = (f - 1001) / 47.0
+        pos = Gf.Vec3d(-260 + 120 * t, 60, -40 - 90 * t)
+        d = Gf.Vec3d(0, 120, -300) - pos
+        translate.Set(pos, f)
+        rotate.Set(Gf.Vec3f(math.degrees(math.atan2(d[1], math.hypot(d[0], d[2]))),
+                            math.degrees(math.atan2(-d[0], -d[2])), 0.0), f)
+    for layer in stage.GetLayerStack(includeSessionLayers=False):
+        layer.Save()
+
+
+# the sample cut: a wide on sh010, the reverse on sh030 before the door moves, back to sh010 as it opens
+SAMPLE_CUT = (("sh010", 1001, 1037), ("sh030", 1001, 1031), ("sh010", 1048, 1097))
+
+
 def build_sample(out: str | Path) -> dict[str, Path]:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -356,7 +396,13 @@ def build_sample(out: str | Path) -> dict[str, Path]:
     _asset_lamp(out)
     _asset_banner(out)
     _shot_sh010(out)
+    _shot_sh030(out)
     _shot_broken(out)
+    from .editorial import write_edl
+    (out / "edit").mkdir(exist_ok=True)
+    edl = write_edl(out / "edit" / "sq01_cut.edl", "sq01_cut", list(SAMPLE_CUT), FPS)
     return {"shot": out / "shots/sq01/sh010/sh010.usda",
+            "shot2": out / "shots/sq01/sh030/sh030.usda",
             "broken": out / "shots/sq01/sh020/sh020.usda",
+            "edit": edl,
             "config": out / "parity.toml"}

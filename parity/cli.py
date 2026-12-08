@@ -361,6 +361,44 @@ def cmd_review(args) -> int:
     return 0
 
 
+def cmd_edit(args) -> int:
+    """Read an edit (OTIO, EDL) into a cut list; with --run, build and check it in Unreal and render it."""
+    from .editorial import build_edit_video, read_edit
+    edit = read_edit(args.file, args.shots, args.fps)
+    out = os.path.abspath(args.output)
+    os.makedirs(out, exist_ok=True)
+    cut_json = edit.write(os.path.join(out, "cut.json"))
+    print(f"{edit.name}: {len(edit.cuts)} cut(s), {edit.length} frames at {edit.fps:g} fps -> {cut_json}")
+    for c in edit.cuts:
+        print(f"  {c.index:3d}  {c.shot:12} source {c.source_in}-{c.source_out - 1}  record {c.record_in}-{c.record_out - 1}"
+              f"  {c.usd or 'NOT FOUND'}")
+    for p in edit.problems:
+        print(f"  ! {p}")
+    if edit.problems or not args.run:
+        return 1 if edit.problems else 0
+    from . import apps
+    editor = args.unreal or apps.find_unreal()
+    if not editor:
+        print("Unreal: not installed here; pass --unreal PATH")
+        return 1
+    print("Unreal: building the master sequence, checking it and rendering the edit", flush=True)
+    results = apps.run_unreal_edit(editor, str(cut_json), out, args.unreal_project or os.path.join(out, "_unreal_project"),
+                                   args.size)
+    if results.get("error"):
+        print(f"Unreal failed: {str(results['error']).strip().splitlines()[-1]} (log: {results.get('log')})")
+        return 1
+    checks = results.get("camera_checks", [])
+    worst = max((c["cm_off"] for c in checks), default=0.0)
+    print(f"Unreal {results.get('unreal', '')}: {results.get('master')}")
+    print(f"  sections {'match the cut list' if not any('sections' in p for p in results['problems']) else 'DIFFER'}; "
+          f"{len(checks)} camera checks, worst {worst:.2f} cm off; {len(results.get('frames', []))} frames rendered")
+    for p in results.get("problems", []):
+        print(f"  ! {p}")
+    video = build_edit_video(out, edit)
+    print(f"video: {video['video'] or 'not written (no ffmpeg: pip install imageio-ffmpeg)'}")
+    return 1 if results.get("problems") else 0
+
+
 def cmd_sample(args) -> int:
     from .sample import build_sample
     paths = build_sample(args.output)
@@ -473,6 +511,17 @@ def main(argv=None) -> int:
                    "reusing one keeps its compiled shaders")
     p.add_argument("--no-render", action="store_true", help="only rebuild the review from frames already there")
     p.set_defaults(fn=cmd_review)
+
+    p = sub.add_parser("edit", help="read an edit (OTIO, EDL) into a cut list; --run builds it in Unreal")
+    p.add_argument("file", help="the edit: .otio, .edl, or anything OpenTimelineIO reads")
+    p.add_argument("--shots", help="folder searched for <clip name>.usda when a clip names no file")
+    p.add_argument("--output", "-o", required=True, help="folder for cut.json (and, with --run, the frames and edit.mp4)")
+    p.add_argument("--fps", type=float, help="the edit's frame rate (EDLs carry none; default 24)")
+    p.add_argument("--run", action="store_true", help="build the master sequence in Unreal, check it, render the edit")
+    p.add_argument("--unreal", help="the UnrealEditor-Cmd to use")
+    p.add_argument("--unreal-project", help="Unreal project folder (default OUTPUT/_unreal_project)")
+    p.add_argument("--size", default="960x540", help="render size, WIDTHxHEIGHT")
+    p.set_defaults(fn=cmd_edit)
 
     p = sub.add_parser("sample", help="write the sample assets and shots")
     p.add_argument("output")

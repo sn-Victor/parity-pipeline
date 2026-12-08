@@ -284,6 +284,23 @@ def run_unreal_playblast(editor: str, usd: str, out: str, project_dir: str, size
     return _results(results, "Unreal", code, seconds, log)
 
 
+UNREAL_EDIT_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_edit.py")
+
+
+def run_unreal_edit(editor: str, edit_json: str, out: str, project_dir: str, size: str = "960x540",
+                    timeout: float = UNREAL_TIMEOUT) -> dict:
+    """Build the edit's master sequence in Unreal, check it and render it: out/edit.<frame>.png."""
+    os.makedirs(out, exist_ok=True)
+    results = _fresh(os.path.join(out, "unreal_edit.json"))
+    log = os.path.join(out, "unreal_edit.log")
+    project = unreal_project(project_dir, unreal_version(editor))
+    env = app_env({"UE-LocalDataCachePath": f"{unreal_cache(project_dir)}/Local"})
+    cmd = unreal_command(editor, project, ["--edit", edit_json.replace("\\", "/"), "--out", out.replace("\\", "/"),
+                                           "--size", size, "--quit"], UNREAL_EDIT_SCRIPT, keep_open=True)
+    code, seconds = _run(cmd, log, env, timeout)
+    return _results(results, "Unreal", code, seconds, log)
+
+
 def passed(results: dict) -> bool:
     cases = results.get("cases") or {}
     return not results.get("error") and bool(cases) and all(c.get("status") in ("PASS", "MEASURED")

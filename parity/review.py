@@ -139,11 +139,11 @@ def ffmpeg() -> str | None:
         return shutil.which("ffmpeg")
 
 
-def encode(frames_dir: Path, out: Path, fps: float) -> Path | None:
+def encode(frames_dir: Path, out: Path, fps: float, pattern: str = "review.%04d.png") -> Path | None:
     exe = ffmpeg()
     if not exe:
         return None
-    cmd = [exe, "-y", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / "review.%04d.png"),
+    cmd = [exe, "-y", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / pattern),
            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
            str(out)]
     subprocess.run(cmd, check=True)
