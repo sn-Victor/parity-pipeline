@@ -46,6 +46,20 @@ float3 Parity_Hemi(float3 dir, float3 up, float3 skyColor, float3 groundColor)
     return lerp(groundColor, skyColor, t);
 }
 
+// The same hemisphere seen in a reflection: a sharp horizon blurred by the
+// GGX lobe, as Unreal's sky light reflects its prefiltered cubemap. The
+// split-sum prefilter of a sky-over-ground environment is a smooth step in
+// the reflection's elevation; w, its half-width, fits the numerically
+// prefiltered lobe (r 0.3 -> 0.375, 0.5 -> 0.75, 1.0 -> 1.32). Parity_Hemi
+// (the cosine-convolved hemisphere) is right for diffuse light only.
+float3 Parity_HemiSpecular(float3 dir, float3 up, float3 skyColor, float3 groundColor, float roughness)
+{
+    float a = roughness * roughness;
+    float w = max(1.75 * a / (a + 0.33), 0.01);
+    float t = smoothstep(-w, w, dot(dir, up));
+    return lerp(groundColor, skyColor, t);
+}
+
 // Karis, "Physically Based Shading on Mobile" (Unreal Engine EnvBRDFApprox).
 float3 Parity_EnvBRDFApprox(float3 specColor, float roughness, float NoV)
 {
@@ -103,7 +117,7 @@ float3 Parity_ShadeLit(float3 N, float3 V, float3 L, float3 up,
     float3 R = reflect(-V, N);
     float3 specDir = normalize(lerp(R, N, a));
     float3 ambientDiffuse = Parity_Hemi(N, up, skyColor, groundColor) * diffuseColor;
-    float3 ambientSpec = Parity_Hemi(specDir, up, skyColor, groundColor)
+    float3 ambientSpec = Parity_HemiSpecular(specDir, up, skyColor, groundColor, roughness)
                        * Parity_EnvBRDFApprox(specColor, roughness, NoV);
 
     return direct + (ambientDiffuse + ambientSpec) * ao + emissive;
@@ -166,12 +180,6 @@ float3 Parity_Shade(float shadingModel,
                            baseColor, metallic, roughness, specular, ao, emissive);
 }
 
-// ACES filmic fit (Narkowicz 2015), the curve the Maya viewport uses to stand
-// in for Unreal's filmic tonemapper. Output is display-encoded sRGB.
-float3 Parity_Tonemap(float3 hdr, float exposureEV)
-{
-    float3 x = max(hdr * exp2(exposureEV), float3(0.0, 0.0, 0.0));
-    float3 mapped = saturate((x * (2.51 * x + float3(0.03, 0.03, 0.03)))
-                           / (x * (2.43 * x + float3(0.59, 0.59, 0.59)) + float3(0.14, 0.14, 0.14)));
-    return Parity_LinearToSRGB(mapped);
-}
+// The display transform (exposure, tone curve, sRGB encode) isn't here: the
+// GLSL targets sample Unreal's measured display LUT (Parity_Display, generated
+// by build_shaders.py), and Unreal applies its own.

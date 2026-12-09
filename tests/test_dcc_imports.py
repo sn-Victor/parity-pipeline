@@ -100,14 +100,15 @@ def test_blender_shader_interface_comes_from_the_generated_shader(isolated_modul
     assert set(sec) == {"interface", "typedef", "vertex", "fragment"}
     iface = pgpu.interface(sec["interface"])
     samplers = [args[-1] for kind, *args in iface if kind == "sampler"]
-    # samplers bind in texture slot order: baseColorTex <-> baseColorTexture...
-    assert [s[:-3] + "Texture" for s in samplers] == list(TEXTURE_INPUTS)
+    # samplers bind in texture slot order: baseColorTex <-> baseColorTexture..., then the display LUT
+    assert [s[:-3] + "Texture" for s in samplers[:-1]] == list(TEXTURE_INPUTS)
+    assert samplers[-1] == "displayLut"
     assert [args[-1] for kind, *args in iface if kind == "vertex_in"] == ["pos", "nor", "uv", "tan"]
     frame = pgpu.struct_fields(sec["typedef"], "ParityFrame")
     mat = pgpu.struct_fields(sec["typedef"], "ParityMaterialParams")
     assert frame[0] == ("mat4", "viewProj") and len(frame) == 8
     assert [n for _, n in mat][:2] == ["baseColorMetallic", "surface"] and len(mat) == 7
-    assert "Parity_Shade(" in sec["fragment"] and "Parity_Tonemap(" in sec["fragment"]
+    assert "Parity_Shade(" in sec["fragment"] and "Parity_Display(" in sec["fragment"]
 
 
 def test_blender_material_properties_cover_the_contract(isolated_modules):

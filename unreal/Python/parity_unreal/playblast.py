@@ -15,15 +15,13 @@ once and calls on_done(results) at the end.
 """
 from __future__ import annotations
 
-import array
 import math
 import os
 import traceback
 
 import unreal
 
-from parity.hdr import write_pfm
-
+from .capture import capture_final, capture_linear, float_target, post_process
 from .compat import EAL, actor_subsystem, log, set_props, warn
 
 LSE = unreal.LevelSequenceEditorBlueprintLibrary
@@ -43,19 +41,6 @@ def cut_camera(sequence):
                 if cams:
                     return cams[0]
     raise RuntimeError(f"{sequence.get_name()} has no camera cut to a Cine Camera")
-
-
-def _post_process(comp, exposure: float) -> None:
-    pps = comp.get_editor_property("post_process_settings")
-    values = {"auto_exposure_method": unreal.AutoExposureMethod.AEM_MANUAL, "auto_exposure_bias": exposure,
-              "auto_exposure_apply_physical_camera_exposure": False,
-              "dynamic_global_illumination_method": unreal.DynamicGlobalIlluminationMethod.NONE,
-              "reflection_method": unreal.ReflectionMethod.NONE, "ambient_occlusion_intensity": 0.0,
-              "bloom_intensity": 0.0, "vignette_intensity": 0.0, "lens_flare_intensity": 0.0,
-              "motion_blur_amount": 0.0, "depth_of_field_fstop": 32.0}
-    for key, value in values.items():
-        set_props(pps, **{f"override_{key}": True, key: value})
-    set_props(comp, post_process_settings=pps)
 
 
 def _horizontal_fov(cine) -> float:
@@ -86,12 +71,9 @@ def render_sequence(sequence, out_dir: str, width: int = 960, height: int = 540,
     comp = cap.capture_component2d
     set_props(comp, capture_every_frame=False, capture_on_movement=False,
               primitive_render_mode=unreal.SceneCapturePrimitiveRenderMode.PRM_RENDER_SCENE_PRIMITIVES)
-    _post_process(comp, exposure)
+    post_process(comp, exposure, depth_of_field_fstop=32.0)
     world = _world()
-    ldr = unreal.RenderingLibrary.create_render_target2d(world, width, height,
-                                                         unreal.TextureRenderTargetFormat.RTF_RGBA8)
-    hdr = unreal.RenderingLibrary.create_render_target2d(world, width, height,
-                                                         unreal.TextureRenderTargetFormat.RTF_RGBA32F)
+    target = float_target(world, width, height)
     state = {"i": 0, "phase": "warm", "ticks": 0, "written": []}
 
     def shoot(frame):
@@ -99,15 +81,8 @@ def render_sequence(sequence, out_dir: str, width: int = 960, height: int = 540,
         cap.set_actor_location_and_rotation(cam.get_actor_location(), cam.get_actor_rotation(), False, False)
         set_props(comp, fov_angle=_horizontal_fov(cam))
         if linear:
-            set_props(comp, texture_target=hdr, capture_source=unreal.SceneCaptureSource.SCS_SCENE_COLOR_HDR)
-            comp.capture_scene()
-            values = array.array("f")
-            for c in unreal.RenderingLibrary.read_render_target_raw(world, hdr, False):
-                values.extend((c.r, c.g, c.b))
-            write_pfm(os.path.join(out_dir, f"{prefix}_hdr.{frame}.pfm"), width, height, values)
-        set_props(comp, texture_target=ldr, capture_source=unreal.SceneCaptureSource.SCS_FINAL_COLOR_LDR)
-        comp.capture_scene()
-        unreal.RenderingLibrary.export_render_target(world, ldr, out_dir, f"{prefix}.{frame}.png")
+            capture_linear(comp, world, target, os.path.join(out_dir, f"{prefix}_hdr.{frame}.pfm"))
+        capture_final(comp, world, target, os.path.join(out_dir, f"{prefix}.{frame}.png"))
         state["written"].append(frame)
 
     def finish(error=None):

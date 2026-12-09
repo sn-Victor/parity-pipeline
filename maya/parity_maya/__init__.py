@@ -25,6 +25,7 @@ if _REPO not in sys.path:
     sys.path.append(_REPO)
 
 SHADER_PATH = os.path.join(_REPO, "shaders", "build", "parity_viewport.ogsfx")
+DISPLAY_LUT_PATH = os.path.join(_REPO, "shaders", "build", "unreal_display_lut.png")   # Unreal's, measured
 
 
 def install_menu():

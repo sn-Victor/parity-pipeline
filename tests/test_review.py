@@ -38,7 +38,7 @@ def test_matching_frames_review_at_zero_and_the_final_frame_is_measured_apart(tm
     _frames(tmp_path, frames)
     summary = build_review(tmp_path, frames, "Maya", -1.0, 24.0, "test")
     assert summary["frames"] == 5 and summary["mean_de"] < 0.5
-    assert summary["final_mean_de"] > 1.0                     # a darker final frame is reported, not hidden
+    assert summary["final_mean_de"] > 1.0                     # a different game frame is reported, not hidden
     assert (tmp_path / "review" / "review.0005.png").exists()
     data = json.loads((tmp_path / "review.json").read_text())
     assert [p["frame"] for p in data["per_frame"]] == list(frames)

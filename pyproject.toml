@@ -25,5 +25,8 @@ parity = "parity.cli:main"
 [tool.setuptools.packages.find]
 include = ["parity*"]
 
+[tool.setuptools.package-data]
+parity = ["data/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

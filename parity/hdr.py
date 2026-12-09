@@ -1,6 +1,7 @@
-"""Float images with the standard library only (Unreal's Python has no NumPy).
+"""Images with the standard library only (Unreal's Python has no NumPy or PIL).
 
   PFM            what parity_unreal.lookdev writes for its linear capture
+  sRGB bytes     the game frame, from a capture of Unreal's linear display colour
   Radiance HDR   the look-dev hemisphere (sky above the horizon, ground
                  below), which Unreal imports as a cubemap for the sky light
 """
@@ -46,6 +47,28 @@ def read_pfm(path: str | Path) -> tuple[int, int, array.array]:
     for y in range(height - 1, -1, -1):
         flipped.extend(data[y * row:(y + 1) * row])
     return width, height, flipped
+
+
+_SRGB_STEPS = 65535
+_SRGB_TABLE: bytes | None = None
+
+
+def _srgb_table() -> bytes:
+    global _SRGB_TABLE
+    if _SRGB_TABLE is None:
+        out = bytearray(_SRGB_STEPS + 1)
+        for i in range(_SRGB_STEPS + 1):
+            c = i / _SRGB_STEPS
+            v = c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
+            out[i] = int(v * 255.0 + 0.5)
+        _SRGB_TABLE = bytes(out)
+    return _SRGB_TABLE
+
+
+def srgb8(values: Sequence[float]) -> bytes:
+    """Linear display values (clamped to 0..1) -> sRGB-encoded bytes."""
+    table, n = _srgb_table(), _SRGB_STEPS
+    return bytes(table[int(min(max(v, 0.0), 1.0) * n + 0.5)] for v in values)
 
 
 def rgbe(r: float, g: float, b: float) -> bytes:

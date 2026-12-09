@@ -26,7 +26,11 @@ def test_generated_shaders_are_up_to_date(tmp_path):
     written = build_shaders.build(tmp_path)
     for name, path in written.items():
         committed = ROOT / "shaders" / "build" / name
-        assert committed.read_text() == path.read_text(), f"{name} is stale: run shaders/build_shaders.py"
+        if name.endswith(".png"):           # the display LUT, copied next to the OGSFX
+            assert committed.read_bytes() == path.read_bytes(), f"{name} is stale: run shaders/build_shaders.py"
+        else:
+            stale = committed.read_text(encoding="utf-8") != path.read_text(encoding="utf-8")
+            assert not stale, f"{name} is stale: run shaders/build_shaders.py"
 
 
 @pytest.mark.skipif(not shutil.which("glslangValidator"), reason="glslangValidator not installed")

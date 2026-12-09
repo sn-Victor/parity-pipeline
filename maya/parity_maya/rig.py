@@ -112,6 +112,8 @@ def push_rig_to(node: str, rig: LightingRig | None = None) -> None:
     cmds.setAttr(f"{node}.exposure", rig.exposure)
     up = cmds.upAxis(query=True, axis=True)
     cmds.setAttr(f"{node}.worldUp", 0.0, 1.0 if up == "y" else 0.0, 1.0 if up == "z" else 0.0)
+    from .shader import ensure_display_lut
+    ensure_display_lut(node)
 
 
 def sync(*_args) -> None:
@@ -131,7 +133,9 @@ def install_sync() -> None:
     for node, attrs in ((xform, ("rotate",)),
                         (shape, ("intensity", "color", "paritySkyColor", "parityGroundColor", "parityExposure"))):
         for attr in attrs:
-            _JOBS.append(cmds.scriptJob(attributeChange=[f"{node}.{attr}", sync], killWithScene=True))
+            job = cmds.scriptJob(attributeChange=[f"{node}.{attr}", sync], killWithScene=True)
+            if job is not None:          # batch Maya (mayapy) makes no script jobs
+                _JOBS.append(job)
 
 
 def remove_sync() -> None:

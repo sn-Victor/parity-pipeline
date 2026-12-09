@@ -2,7 +2,8 @@
 
 Pick Render Engine > Parity and use Rendered (or Material Preview) shading.
 Every mesh is drawn with the generated Parity GLSL, lit by the scene's Parity
-sun, tonemapped with the shared ACES fit and exposure. This is the Blender
+sun, through the rig's exposure and Unreal's measured display transform
+(parity.shading.display). This is the Blender
 counterpart of Maya's GLSLShader/OGSFX viewport. F12 renders the same image
 from the scene camera.
 
@@ -99,16 +100,18 @@ class SceneCache:
         return self.rig
 
 
-def draw_scene(cache: SceneCache, depsgraph, off, view_proj, cam_pos, perspective, forward, frame_ubo=None):
+def draw_scene(cache: SceneCache, depsgraph, off, view_proj, cam_pos, perspective, forward, frame_ubo=None,
+               transparent: bool = False):
     """Draw the scene into off; returns the frame uniform buffer (pass it back
-    in next time to update it instead of allocating a new one)."""
+    in next time to update it instead of allocating a new one). transparent:
+    the background gets alpha 0 (Film > Transparent)."""
     data = gpu.frame_data(view_proj, cam_pos, perspective, forward, cache.scene_rig(depsgraph.scene),
                           output_linear=True)
     if frame_ubo is None:
         frame_ubo = _gpu.types.GPUUniformBuf(data)
     else:
         frame_ubo.update(data)
-    gpu.draw_offscreen(off, BACKGROUND_LINEAR, cache.items(depsgraph), frame_ubo)
+    gpu.draw_offscreen(off, BACKGROUND_LINEAR, cache.items(depsgraph), frame_ubo, 0.0 if transparent else 1.0)
     return frame_ubo
 
 
@@ -176,7 +179,7 @@ class ParityRenderEngine(bpy.types.RenderEngine):
         off = _gpu.types.GPUOffScreen(w, h, format="RGBA16F")
         try:
             draw_scene(SceneCache(), depsgraph, off, proj @ world.inverted(), world.translation, perspective,
-                       forward)
+                       forward, transparent=scene.render.film_transparent)
             pixels = gpu.read_pixels(off)                  # bottom row first, as the result expects
         finally:
             off.free()

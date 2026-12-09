@@ -64,12 +64,41 @@ def main(argv) -> None:
         results["import"] = {k: str(v) for k, v in imported.items()}
         if not imported.get("sequence"):
             raise RuntimeError("the shot has no camera, so no Level Sequence to render")
-        rig = read_rig(Usd.Stage.Open(usd))
+        stage = Usd.Stage.Open(usd)
+        results["camera_rest"] = camera_rest_problems(stage)
+        rig = read_rig(stage)
         render_sequence(imported["sequence"], out, width, height, frames, rig.exposure, on_done=finish)
     except Exception:  # noqa: BLE001
         results["error"] = traceback.format_exc()
         unreal.log_error(results["error"])
         finish()
+
+
+def camera_rest_problems(stage) -> list[str]:
+    """Outside its sequence the shot camera rests at the first frame: the same
+    location, rotation and lens (Unreal would default to rotation 0 and 35 mm)."""
+    from parity.cameras import bake_shot
+    shot = bake_shot(stage)
+    first = shot["frames"][0]
+    cams = [a for a in unreal.get_editor_subsystem(unreal.EditorActorSubsystem).get_all_level_actors()
+            if isinstance(a, unreal.CineCameraActor) and a.get_actor_label() == f"{shot['shot']}_Camera"]
+    if not cams:
+        return [f"no {shot['shot']}_Camera"]
+    cam = cams[0]
+    loc, rot = cam.get_actor_location(), cam.get_actor_rotation()
+    comp = cam.get_cine_camera_component()
+    problems = []
+    if max(abs(a - b) for a, b in zip((loc.x, loc.y, loc.z), first["location"])) > 0.01:
+        problems.append(f"location {(loc.x, loc.y, loc.z)} != {tuple(first['location'])}")
+    want = unreal.Rotator(roll=first["rotation"][2], pitch=first["rotation"][0], yaw=first["rotation"][1])
+    # compare as directions: equivalent Euler angles differ in numbers, not in where the camera looks
+    for name, a, b in (("forward", rot.get_forward_vector(), want.get_forward_vector()),
+                       ("up", rot.get_up_vector(), want.get_up_vector())):
+        if (a - b).length() > 1e-4:
+            problems.append(f"{name} {a} != {b}")
+    if abs(comp.get_editor_property("current_focal_length") - first["focal_length_mm"]) > 1e-3:
+        problems.append(f"focal length {comp.get_editor_property('current_focal_length')} != {first['focal_length_mm']}")
+    return problems
 
 
 if __name__ == "__main__":

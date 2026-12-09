@@ -83,7 +83,10 @@ def test_stylized_band_is_continuous():
 def test_tonemap_monotonic_and_bounded():
     x = np.linspace(0, 50, 2000)[:, None] * np.ones(3)
     y = brdf.tonemap(x, 0.0)
-    assert (np.diff(y[:, 0]) >= -1e-12).all() and y.max() <= 1.0 and y.min() >= 0.0
+    # the transform is measured: interpolating neighbouring cells can dip by
+    # about 1e-6, far below one 8-bit step
+    assert (np.diff(y, axis=0) >= -1e-4).all() and y.max() <= 1.0 and y.min() >= 0.0
+    assert y[0].max() < 1 / 255 and y[-1].min() > 254 / 255
 
 
 def test_sun_direction_lights_the_expected_side():

@@ -14,7 +14,8 @@ Two images per material, both compared with the reference by
 
   <name>_unreal_hdr.pfm   linear scene colour, before exposure and tonemapping:
                           the shading itself, through the reference's tonemap
-  <name>_unreal.png       Unreal's final image: adds the engine's tonemapper
+  <name>_unreal.png       the game frame: Unreal's exposure, tone curve and display
+                          transform (parity_unreal.capture)
 
 The stylized master runs the shared shader code, so its linear image should
 match the reference to rounding. The lit master uses Unreal's own lighting,
@@ -29,7 +30,6 @@ capture_materials renders from a Slate tick callback and returns at once:
 """
 from __future__ import annotations
 
-import array
 import math
 import os
 import time
@@ -38,9 +38,9 @@ import unreal
 
 from parity.config import ProjectConfig
 from parity.convert import convert_direction
-from parity.hdr import write_pfm
 from parity.schema import LightingRig
 
+from .capture import capture_final, capture_linear, float_target, post_process
 from .compat import EAL, MATERIAL_LIBRARY, actor_subsystem, linear_color, log, set_props, warn
 from .lighting import set_mpc_values, set_sky, sun_rotation
 
@@ -100,20 +100,6 @@ def _channel(comp) -> None:
     channels = unreal.LightingChannels()
     set_props(channels, channel0=False, channel1=False, channel2=True)
     set_props(comp, lighting_channels=channels)
-
-
-def _post_process(comp, exposure: float) -> None:
-    """Manual exposure at the rig's EV; nothing on top of the shading that the
-    reference doesn't have (no Lumen, AO, bloom, vignette, lens flares)."""
-    pps = comp.get_editor_property("post_process_settings")
-    values = dict(auto_exposure_method=unreal.AutoExposureMethod.AEM_MANUAL, auto_exposure_bias=exposure,
-                  auto_exposure_apply_physical_camera_exposure=False,
-                  dynamic_global_illumination_method=unreal.DynamicGlobalIlluminationMethod.NONE,
-                  reflection_method=unreal.ReflectionMethod.NONE, ambient_occlusion_intensity=0.0,
-                  bloom_intensity=0.0, vignette_intensity=0.0, lens_flare_intensity=0.0, motion_blur_amount=0.0)
-    for key, value in values.items():
-        set_props(pps, **{f"override_{key}": True, key: value})
-    set_props(comp, post_process_settings=pps)
 
 
 class LookdevScene:
@@ -177,7 +163,7 @@ class LookdevScene:
                   primitive_render_mode=unreal.SceneCapturePrimitiveRenderMode.PRM_USE_SHOW_ONLY_LIST)
         # show_only_actors can't be set from Python (template-only property): use the function
         self.camera.show_only_actor_components(ball)
-        _post_process(self.camera, rig.exposure)
+        post_process(self.camera, rig.exposure)
         self.recapture()
         return self
 
@@ -189,21 +175,12 @@ class LookdevScene:
         os.makedirs(out_dir, exist_ok=True)
         self.ball.set_material(0, material)
         world = _world()
-        hdr = unreal.RenderingLibrary.create_render_target2d(world, size, size,
-                                                             unreal.TextureRenderTargetFormat.RTF_RGBA32F)
-        set_props(self.camera, texture_target=hdr, capture_source=unreal.SceneCaptureSource.SCS_SCENE_COLOR_HDR)
-        self.camera.capture_scene()
+        target = float_target(world, size, size)
         hdr_path = os.path.join(out_dir, f"{name}_unreal_hdr.pfm")
-        values = array.array("f")
-        for c in unreal.RenderingLibrary.read_render_target_raw(world, hdr, False):   # top row first
-            values.extend((c.r, c.g, c.b))
-        write_pfm(hdr_path, size, size, values)
-        ldr = unreal.RenderingLibrary.create_render_target2d(world, size, size,
-                                                             unreal.TextureRenderTargetFormat.RTF_RGBA8)
-        set_props(self.camera, texture_target=ldr, capture_source=unreal.SceneCaptureSource.SCS_FINAL_COLOR_LDR)
-        self.camera.capture_scene()
-        unreal.RenderingLibrary.export_render_target(world, ldr, out_dir, f"{name}_unreal.png")
-        return {"hdr": hdr_path, "png": os.path.join(out_dir, f"{name}_unreal.png")}
+        png_path = os.path.join(out_dir, f"{name}_unreal.png")
+        capture_linear(self.camera, world, target, hdr_path)
+        capture_final(self.camera, world, target, png_path)
+        return {"hdr": hdr_path, "png": png_path}
 
     def destroy(self) -> None:
         for actor in self.actors:

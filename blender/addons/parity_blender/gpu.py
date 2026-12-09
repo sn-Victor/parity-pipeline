@@ -31,6 +31,7 @@ _shader = None
 _fields: dict = {}          # UBO layouts parsed from the generated shader
 _samplers: list = []        # sampler names, in TEXTURE_INPUTS order
 _white = None
+_display_lut = None
 _textures: dict = {}
 
 
@@ -68,6 +69,17 @@ def ensure_gpu() -> None:
             pass
 
 
+# Blender 5.x textures can repeat; 4.5's always clamp, so wrap the UVs in the shader there
+CAN_REPEAT = hasattr(gpu.types.GPUTexture, "extend_mode")
+UV_LINE = "vec2 uv = texCoord * mat.tilingRamp.xy;"
+
+
+def wrap_uvs(fragment: str) -> str:
+    if UV_LINE not in fragment:
+        raise RuntimeError("parity_blender.glsl: the UV line changed; update gpu.wrap_uvs")
+    return fragment.replace(UV_LINE, "vec2 uv = fract(texCoord * mat.tilingRamp.xy);")
+
+
 def shader():
     global _shader
     if _shader is not None:
@@ -95,7 +107,7 @@ def shader():
             info.fragment_out(int(args[0]), args[1], args[2])
     info.vertex_out(varyings)
     info.vertex_source(sec["vertex"])
-    info.fragment_source(sec["fragment"])
+    info.fragment_source(sec["fragment"] if CAN_REPEAT else wrap_uvs(sec["fragment"]))
     _fields.update({n: struct_fields(sec["typedef"], n) for n in ("ParityFrame", "ParityMaterialParams")})
     _samplers[:] = samplers
     _shader = gpu.shader.create_from_info(info)
@@ -157,6 +169,19 @@ def white_texture():
     return _white
 
 
+def display_lut_texture():
+    """Unreal's measured display LUT (parity.shading.display) as the shader's
+    displayLut: the atlas's first row at v = 0, clamped, bilinear."""
+    global _display_lut
+    if _display_lut is None:
+        from parity.shading.display import load_lut, lut_to_atlas
+        atlas = lut_to_atlas(load_lut())                                   # (33, 1089, 3)
+        h, w = atlas.shape[:2]
+        rgba = np.concatenate([atlas, np.ones((h, w, 1))], axis=2).astype(np.float32).ravel()
+        _display_lut = gpu.types.GPUTexture((w, h), format="RGBA16F", data=gpu.types.Buffer("FLOAT", rgba.size, rgba))
+    return _display_lut
+
+
 def image_texture(image):
     """A GPU texture with the image's stored values, not colour managed: the
     shader decodes sRGB itself (as the Maya viewport and Unreal do), so the
@@ -173,6 +198,8 @@ def image_texture(image):
     px = np.empty(w * h * 4, dtype=np.float32)
     image.pixels.foreach_get(px)
     tex = gpu.types.GPUTexture((w, h), format="RGBA16F", data=gpu.types.Buffer("FLOAT", w * h * 4, px))
+    if CAN_REPEAT:
+        tex.extend_mode("REPEAT")      # UVs outside 0..1 wrap, as in Unreal and Maya (glTF imports give V in -1..0)
     _textures[key] = tex
     return tex
 
@@ -203,6 +230,7 @@ class MaterialDraw:
         sh.uniform_block("mat", self.ubo)
         for name, key in zip(_samplers, TEXTURE_INPUTS):
             sh.uniform_sampler(name, self.textures[key] or white_texture())
+        sh.uniform_sampler("displayLut", display_lut_texture())
 
 
 def material_draw(mat) -> MaterialDraw:
@@ -277,11 +305,12 @@ def draw(batches_by_object, frame_ubo) -> None:
             batch.draw(sh)
 
 
-def draw_offscreen(off, background, batches_by_object, frame_ubo) -> None:
-    """Clear an offscreen to background and draw into it with depth testing."""
+def draw_offscreen(off, background, batches_by_object, frame_ubo, alpha: float = 1.0) -> None:
+    """Clear an offscreen to background (with alpha: 0 for a transparent
+    film) and draw into it with depth testing."""
     with off.bind():
         fb = gpu.state.active_framebuffer_get()
-        fb.clear(color=(*background, 1.0), depth=1.0)
+        fb.clear(color=(*background, alpha), depth=1.0)
         gpu.state.depth_test_set("LESS_EQUAL")
         gpu.state.depth_mask_set(True)
         draw(batches_by_object, frame_ubo)

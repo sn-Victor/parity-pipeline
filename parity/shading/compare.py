@@ -175,7 +175,7 @@ def compare_unreal(mat, hdr_path, png_path=None, rig=None, up_axis: str = "Y",
     """A material's Unreal look-dev capture against the reference render:
     (shading, final). shading takes Unreal's linear scene colour through the
     reference's own exposure and tonemap, so it measures the shading alone;
-    final is Unreal's image through its own tonemapper."""
+    final is Unreal's game frame (parity_unreal.capture)."""
     from ..schema import LightingRig
     from . import brdf
     from .reference import load_png, render_ball, to_uint8

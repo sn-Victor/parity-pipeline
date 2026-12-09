@@ -4,16 +4,18 @@ Each frame of the review shows, in a 2x2 grid:
 
   the DCC's playblast            Unreal's shading (its linear scene colour
                                  through the viewport's exposure and tonemap)
-  Unreal's final frame           ΔE2000 between the playblast and Unreal's shading
-  (its own tonemapper)
+  Unreal's game frame            ΔE2000 between the playblast and Unreal's shading
 
 with the frame number and that frame's ΔE under a strip graph of every
 frame's mean ΔE. The frames go to <out>/review/, the video to
 <out>/review.mp4 (ffmpeg from imageio-ffmpeg, or ffmpeg on PATH or
 $PARITY_FFMPEG), and the numbers to <out>/review.json.
 
-Comparing shading before Unreal's tonemapper isolates what the pipeline
-controls; Unreal's final frame is shown as it is, with its own curve.
+Unreal's shading is its linear scene colour through the viewport's exposure
+and display transform (Unreal's, measured: parity.shading.display), so it
+isolates what the pipeline controls; the game frame (parity_unreal.capture)
+adds the engine's own display transform, and should differ only by
+rounding.
 """
 from __future__ import annotations
 
@@ -100,8 +102,8 @@ def compose_frame(dcc, shading, final, de_map, stats: FrameStats, series: list[f
     head, foot, gap = max(44, h // 9), max(70, h // 6), 4
     out = Image.new("RGB", (2 * w + gap, head + 2 * h + gap + foot), BG)
     out.paste(_panel(dcc, f"{dcc_name} viewport", w, h), (0, head))
-    out.paste(_panel(shading, "Unreal 5.8 shading (viewport tonemap)", w, h), (w + gap, head))
-    out.paste(_panel(final if final is not None else np.zeros_like(dcc), "Unreal 5.8 final frame", w, h),
+    out.paste(_panel(shading, "Unreal 5.8 shading (display LUT)", w, h), (w + gap, head))
+    out.paste(_panel(final if final is not None else np.zeros_like(dcc), "Unreal 5.8 game frame", w, h),
               (0, head + h + gap))
     out.paste(_panel(heatmap(de_map), "ΔE2000, viewport vs Unreal shading (yellow ≥ 5)", w, h),
               (w + gap, head + h + gap))
@@ -110,7 +112,7 @@ def compose_frame(dcc, shading, final, de_map, stats: FrameStats, series: list[f
     d.text((12, (head - big.size) // 2), title, font=big, fill=INK)
     figures = f"frame {stats.frame}   ΔE mean {stats.mean_de:.2f}   p95 {stats.p95_de:.2f}"
     if stats.final_mean_de is not None:
-        figures += f"   final frame {stats.final_mean_de:.2f}"
+        figures += f"   game frame {stats.final_mean_de:.2f}"
     box = d.textbbox((0, 0), figures, font=small)
     d.text((out.width - box[2] - 12, (head - small.size) // 2), figures, font=small, fill=MUTED)
     # every frame's mean ΔE, this one marked

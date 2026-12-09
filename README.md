@@ -56,8 +56,8 @@ A Parity material is a `UsdShade.Material` with **two** networks:
 Parameter names are identical everywhere: USD input, Maya shader uniform, Blender material property (`mat.parity.baseColor`), Unreal material parameter. So moving a material between packages is a copy, not a translation. Blender materials that aren't Parity materials still export: their Principled BSDF is converted (its conventions line up with Unreal's: Specular IOR Level 0.5 at IOR 1.5 is F0 = 0.04 = 0.08 × 0.5).
 
 ### Two shading models, two honesty levels
-- **Stylized** (`M_Parity_Stylized`): Unreal runs the *generated HLSL* from the same library the Maya viewport runs as GLSL, lit from `MPC_ParityLighting`. Rendered in Unreal 5.8, its shading matches the reference to a mean ΔE2000 of 0.2 at most (see [Proof that the shaders match](#proof-that-the-shaders-match)). The engine's tonemapper is a separate difference.
-- **Lit** (`M_Parity_Lit`): a normal Default Lit material, so it gets the engine's shadows, GI and skylight like any game asset. The Maya viewport reimplements UE's Default Lit BRDF (GGX, Smith joint visibility, Schlick Fresnel, `F0 = 0.08·Specular`, Karis EnvBRDF). The remaining difference is the engine's lighting, and the look-dev tools **measure** it rather than pretend it's zero: in Unreal 5.8, dielectrics match to a mean ΔE2000 of 0.5, while metals are 4.7 to 7.7 off, because Unreal's sky light reflects the rig hemisphere's horizon where the shared model reflects a smooth sky-to-ground gradient.
+- **Stylized** (`M_Parity_Stylized`): Unreal runs the *generated HLSL* from the same library the Maya viewport runs as GLSL, lit from `MPC_ParityLighting`. Rendered in Unreal 5.8, its shading matches the reference to a mean ΔE2000 of 0.2 at most (see [Proof that the shaders match](#proof-that-the-shaders-match)), and 0.4–0.6 in Unreal's game frame.
+- **Lit** (`M_Parity_Lit`): a normal Default Lit material, so it gets the engine's shadows, GI and skylight like any game asset. The Maya viewport reimplements UE's Default Lit BRDF (GGX, Smith joint visibility, Schlick Fresnel, `F0 = 0.08·Specular`, Karis EnvBRDF). Reflections of the rig's hemisphere keep its horizon sharp and blur it with the GGX lobe, as Unreal's prefiltered sky light does (the split-sum prefilter of a sky-over-ground environment, fitted to the numerically prefiltered lobe). The remaining difference is the engine's lighting, and the look-dev tools **measure** it rather than pretend it's zero: in Unreal 5.8, dielectrics match to a mean ΔE2000 of 0.5, chrome to 0.9 and gold to 2.2.
 
 ### Game data
 | USD attribute | Becomes in Unreal |
@@ -161,15 +161,19 @@ For the DCCs themselves there are look-dev captures. They render the same materi
 
 *Top: NumPy reference. Middle: Unreal 5.8.4. Bottom: ΔE2000, same scale as above (yellow is 5 or more). From the left: gold, chrome, blue plastic, rubber, clay, emissive (lit master), then three stylized materials.*
 
-The scene is the reference's own: a high-resolution ball filling an orthographic capture, with the rig's sun as a directional light and the rig's hemisphere as a sky light. The sky light's cubemap is SkyColor above the horizon and GroundColor below, and that environment has exactly the irradiance of the shared model's `hemi(N)` term (`tests/test_hdr.py` integrates it). An imported shot gets the same sky light (`Parity_Sky`, next to the rig's `Parity_Sun`), so a Lit material's shadow side gets the viewport's ambient in the level too. Unreal's linear scene colour is read back and taken through the reference's exposure and tonemap, so the comparison measures the shading alone.
+The scene is the reference's own: a high-resolution ball filling an orthographic capture, with the rig's sun as a directional light and the rig's hemisphere as a sky light. The sky light's cubemap is SkyColor above the horizon and GroundColor below, and that environment has exactly the irradiance of the shared model's `hemi(N)` term (`tests/test_hdr.py` integrates it). An imported shot gets the same sky light (`Parity_Sky`, next to the rig's `Parity_Sun`), so a Lit material's shadow side gets the viewport's ambient in the level too. Unreal's linear scene colour is read back and taken through the reference's exposure and display transform, so the comparison measures the shading alone; Unreal's game frame is captured too (see [The display transform](#the-display-transform-unreals-measured)).
 
-| Material | Unreal shading vs reference, ΔE2000 mean / p99 | Gate |
-|---|---|---|
-| toon_red, toon_3band, toon_metal (stylized master) | 0.08–0.20 / 0.45–0.73 | must pass |
-| plastic_blue, rubber, clay, emissive (lit master) | 0.08–0.51 / 0.52–2.50 | must pass |
-| gold, chrome (lit master, metals) | 4.7, 7.7 / 10.1, 16.7 | measured: the horizon reflection described above |
+| Material | Unreal shading vs reference, ΔE2000 mean / p99 | Unreal's game frame vs reference, mean | Gate |
+|---|---|---|---|
+| toon_red, toon_3band, toon_metal (stylized master) | 0.10–0.22 / 0.49–0.79 | 0.36–0.64 | must pass |
+| plastic_blue, rubber, clay, emissive (lit master) | 0.06–0.48 / 0.58–1.84 | 0.26–0.74 | must pass |
+| gold, chrome (lit master, metals) | 2.2, 0.87 / 4.0, 5.2 | 2.4, 0.84 | measured: chrome's p99 is its sun highlight; gold's EnvBRDF approximation is the rest |
 
-Unreal's own filmic tonemapper is reported next to each line and is the biggest difference left between a DCC viewport and the game. The viewports and the reference use an ACES fit; Unreal's curve has a much darker toe (an exposed value of 0.02 comes out at 1/255 in Unreal and 27/255 in the fit), so Unreal's final images are a mean ΔE2000 of 3.5 to 15 from the viewports'.
+### The display transform: Unreal's, measured
+
+What the game shows is the scene colour times 2^EV through Unreal's tone curve, gamut handling and sRGB encode. The viewports (Maya, Blender, WebGL) and the reference apply that same transform: a 33³ LUT measured from a Play-In-Editor frame (`parity display-lut --run`: one unlit plane showing every LUT cell, read back from the game's own renderer). Unreal's filmic tonemapper isn't a per-channel curve (pure red at 4.0 comes out (255, 92, 17)), so it is measured rather than fitted or copied. On a separate 256-patch chart it predicts Unreal's game frames to a mean ΔE2000 of 0.13–0.16 (p99 0.85) at EV 0, −1 and −3, and on the helmet shot below to 1.9 (antialiased edges). A project with its own post-process can measure its own LUT the same way.
+
+Measuring it found two things wrong with how Unreal frames were captured, now fixed in `parity_unreal.capture`. A scene capture ignores manual exposure (its eye adaptation is off), so it now applies the rig's EV as the scene-colour tint, which it does honour. And its 8-bit final colour holds linear display values without the sRGB encode: saved as a PNG it was far too dark and saturated. The capture now reads the tone-curved colour into a float target and encodes it, which matches PIE frames to 0.12–0.14 on the chart. Before, the viewports used an ACES fit and the "final frame" was that broken capture, which made the gap look like 3.5–15 ΔE2000; the real gap between the ACES fit and the game was 5–6.
 
 ## Review a shot: Maya next to Unreal
 
@@ -181,9 +185,11 @@ renders the shot through its camera in headless Maya (Viewport 2.0 with the Pari
 
 ![Review frame: Maya, Unreal shading, Unreal final frame, ΔE](docs/images/review_frame.png)
 
-*Frame 1074 of the sample shot, door opening. Top: Maya's viewport and Unreal's shading through the same tonemap. Bottom: Unreal's own final frame and the ΔE map. The strip is every frame's mean ΔE.*
+*Frame 1074 of the sample shot, door opening. Top: Maya's viewport and Unreal's shading through the same display transform. Bottom: Unreal's game frame and the ΔE map. The strip is every frame's mean ΔE.*
 
-On the sample shot (96 frames, a camera move with a lens change, a door opening, textured and stylized materials, the shared rig) Maya and Unreal are a mean ΔE2000 of 2.1 apart, worst frame 3.2. What is left is Unreal's sun shadows, which the viewport shader doesn't draw, silhouette edges, and the metals' horizon reflection. Unreal's final frame, through its own tonemapper, is a mean of 16 from Maya's.
+On the sample shot (96 frames, a camera move with a lens change, a door opening, textured and stylized materials, the shared rig) Maya and Unreal are a mean ΔE2000 of 1.9 apart, worst frame 2.8, and Maya and Unreal's game frame 1.9. What is left is Unreal's sun shadows, which the viewport shader doesn't draw, and silhouette edges.
+
+A Blender shot gives the same comparison: the Khronos DamagedHelmet (textured, mostly metal, emissive), imported into Blender, given Parity materials, game data and an orbiting camera, exported, imported into Unreal and rendered there is a mean ΔE2000 of 2.4 from Blender's viewport over 48 frames (2.6 to the game frame). The rest is thin emissive lines and edges, which Unreal's mipmapped textures soften.
 
 The first review of that shot was 7.8 ΔE and found five bugs, all fixed:
 - an imported shot lit the level twice: Unreal's USD importer made lights of the rig's sun and dome next to Parity's own `Parity_Sun` and `Parity_Sky`, and the importer's sky light, which Unreal used, had no ambient (the check cases now count the lights that reach the level);

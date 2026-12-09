@@ -19,7 +19,7 @@ from maya import cmds
 from parity.materials import ParityMaterial
 from parity.schema import MATERIAL_INPUTS, TEXTURE_INPUTS
 
-from . import SHADER_PATH
+from . import DISPLAY_LUT_PATH, SHADER_PATH
 
 PARITY_TAG = "parityMaterial"            # bool attr marking our GLSLShader nodes
 USE_FLAGS = {"baseColorTexture": "useBaseColorTexture", "ormTexture": "useOrmTexture",
@@ -86,7 +86,7 @@ def create_material(name: str = "MI_Parity", assign_to=None, **values) -> str:
     for key, value in values.items():
         set_value(node, key, value)
     from . import rig
-    rig.push_rig_to(node)
+    rig.push_rig_to(node)                # the rig, and the display LUT
     if assign_to:
         cmds.sets(assign_to, edit=True, forceElement=sg)
     return node
@@ -108,6 +108,17 @@ def set_value(node: str, key: str, value) -> None:
 
 
 def _set_texture(node, key, path):
+    _wire_texture(node, key, path)
+    cmds.setAttr(f"{node}.{USE_FLAGS[key]}", 1.0 if path else 0.0)
+
+
+def ensure_display_lut(node: str) -> None:
+    """Feed the shader Unreal's measured display LUT (parity.shading.display)."""
+    if cmds.attributeQuery("displayLutTexture", node=node, exists=True):
+        _wire_texture(node, "displayLutTexture", DISPLAY_LUT_PATH)
+
+
+def _wire_texture(node, key, path):
     """A texture uniform: a string attribute holding the file path where
     ensure_uniform_attrs made it, or, under the OpenGL core profile, a colour
     attribute GLSLShader samples from a connected file node."""
@@ -125,7 +136,6 @@ def _set_texture(node, key, path):
             cmds.setAttr(f"{f}.ignoreColorSpaceFileRules", True)
             cmds.setAttr(f"{f}.colorSpace", "Raw", type="string")
             cmds.setAttr(f"{f}.fileTextureName", path or "", type="string")
-    cmds.setAttr(f"{node}.{USE_FLAGS[key]}", 1.0 if path else 0.0)
 
 
 def _store_extra(node, key, value):

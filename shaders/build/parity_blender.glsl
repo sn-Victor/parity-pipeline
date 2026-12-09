@@ -16,6 +16,7 @@
 // sampler 1 FLOAT_2D ormTex
 // sampler 2 FLOAT_2D normalTex
 // sampler 3 FLOAT_2D emissiveTex
+// sampler 4 FLOAT_2D displayLut
 // fragment_out 0 VEC4 fragColor
 //@@ typedef
 struct ParityFrame {
@@ -115,6 +116,20 @@ float3 Parity_Hemi(float3 dir, float3 up, float3 skyColor, float3 groundColor)
     return lerp(groundColor, skyColor, t);
 }
 
+// The same hemisphere seen in a reflection: a sharp horizon blurred by the
+// GGX lobe, as Unreal's sky light reflects its prefiltered cubemap. The
+// split-sum prefilter of a sky-over-ground environment is a smooth step in
+// the reflection's elevation; w, its half-width, fits the numerically
+// prefiltered lobe (r 0.3 -> 0.375, 0.5 -> 0.75, 1.0 -> 1.32). Parity_Hemi
+// (the cosine-convolved hemisphere) is right for diffuse light only.
+float3 Parity_HemiSpecular(float3 dir, float3 up, float3 skyColor, float3 groundColor, float roughness)
+{
+    float a = roughness * roughness;
+    float w = max(1.75 * a / (a + 0.33), 0.01);
+    float t = smoothstep(-w, w, dot(dir, up));
+    return lerp(groundColor, skyColor, t);
+}
+
 // Karis, "Physically Based Shading on Mobile" (Unreal Engine EnvBRDFApprox).
 float3 Parity_EnvBRDFApprox(float3 specColor, float roughness, float NoV)
 {
@@ -172,7 +187,7 @@ float3 Parity_ShadeLit(float3 N, float3 V, float3 L, float3 up,
     float3 R = reflect(-V, N);
     float3 specDir = normalize(lerp(R, N, a));
     float3 ambientDiffuse = Parity_Hemi(N, up, skyColor, groundColor) * diffuseColor;
-    float3 ambientSpec = Parity_Hemi(specDir, up, skyColor, groundColor)
+    float3 ambientSpec = Parity_HemiSpecular(specDir, up, skyColor, groundColor, roughness)
                        * Parity_EnvBRDFApprox(specColor, roughness, NoV);
 
     return direct + (ambientDiffuse + ambientSpec) * ao + emissive;
@@ -235,14 +250,20 @@ float3 Parity_Shade(float shadingModel,
                            baseColor, metallic, roughness, specular, ao, emissive);
 }
 
-// ACES filmic fit (Narkowicz 2015), the curve the Maya viewport uses to stand
-// in for Unreal's filmic tonemapper. Output is display-encoded sRGB.
-float3 Parity_Tonemap(float3 hdr, float exposureEV)
+// The display transform (exposure, tone curve, sRGB encode) isn't here: the
+// GLSL targets sample Unreal's measured display LUT (Parity_Display, generated
+// by build_shaders.py), and Unreal applies its own.
+
+// Unreal's display transform (measured LUT): linear colour * 2^EV -> sRGB
+vec3 Parity_Display(vec3 hdr, float exposureEV)
 {
-    float3 x = max(hdr * exp2(exposureEV), float3(0.0, 0.0, 0.0));
-    float3 mapped = saturate((x * (2.51 * x + float3(0.03, 0.03, 0.03)))
-                           / (x * (2.43 * x + float3(0.59, 0.59, 0.59)) + float3(0.14, 0.14, 0.14)));
-    return Parity_LinearToSRGB(mapped);
+    vec3 x = max(hdr * exp2(exposureEV), vec3(0.0));
+    vec3 u = clamp((log2(x + exp2(-12.0)) + 12.0) / 18.0, 0.0, 1.0) * 32.0;
+    float b0 = min(floor(u.b), 31.0);
+    float v = (u.g + 0.5) / 33.0;
+    vec3 c0 = textureLod(displayLut, vec2((b0 * 33.0 + u.r + 0.5) / 1089.0, v), 0.0).rgb;
+    vec3 c1 = textureLod(displayLut, vec2(((b0 + 1.0) * 33.0 + u.r + 0.5) / 1089.0, v), 0.0).rgb;
+    return mix(c0, c1, u.b - b0);
 }
 
 void main()
@@ -277,7 +298,7 @@ void main()
                             bc, m, r, mat.surface.y, ao, em,
                             mat.tilingRamp.z, mat.tilingRamp.w, mat.shadowTintRim.rgb,
                             mat.shadowTintRim.a, mat.rimColorFlip.rgb);
-    vec3 display = Parity_Tonemap(hdr, frame.sunDirection.w);
+    vec3 display = Parity_Display(hdr, frame.sunDirection.w);
     // The interactive viewport goes through Blender's display transform (view
     // "Standard"), which applies the sRGB encoding again: hand it linear values.
     fragColor = vec4(frame.sunColor.w > 0.5 ? Parity_SRGBToLinear(display) : display, 1.0);

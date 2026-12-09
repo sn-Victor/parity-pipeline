@@ -21,7 +21,7 @@ SHADER = Path(__file__).resolve().parents[2] / "shaders" / "build" / "parity_web
 CHROMIUM_CANDIDATES = [os.environ.get("PARITY_CHROMIUM"), "/opt/pw-browsers/chromium"]
 
 _PAGE = """<!doctype html><html><body><canvas id=c></canvas><script>
-window.render = function(fragSrc, size, u) {
+window.render = function(fragSrc, size, u, lut) {
   const c = document.getElementById('c'); c.width = size; c.height = size;
   const gl = c.getContext('webgl2', {antialias: false, preserveDrawingBuffer: true});
   if (!gl) throw new Error('WebGL2 unavailable');
@@ -48,6 +48,20 @@ window.render = function(fragSrc, size, u) {
     if (typeof v === 'number') gl.uniform1f(l, v);
     else if (v.length === 2) gl.uniform2fv(l, v);
     else gl.uniform3fv(l, v);
+  }
+  if (lut) {          // Unreal's display LUT atlas: first row at v = 0, bilinear, clamped
+    const raw = atob(lut.data), bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, lut.width, lut.height, 0, gl.RGB, gl.UNSIGNED_BYTE, bytes);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const l = gl.getUniformLocation(prog, 'uDisplayLut');
+    if (l !== null) gl.uniform1i(l, 0);
   }
   gl.viewport(0, 0, size, size);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -88,13 +102,17 @@ class WebGLRenderer:
         self._page = self._browser.new_page()
         self._page.set_content(_PAGE)
         self._src = SHADER.read_text()
+        from ..png import read_png_rgb8
+        from .display import LUT_PATH
+        w, h, rgb = read_png_rgb8(LUT_PATH)
+        self._lut = {"width": w, "height": h, "data": base64.b64encode(rgb).decode("ascii")}
 
     def render_ball(self, mat: ParityMaterial, rig: LightingRig | None = None,
                     size: int = 256, up_axis: str = "Y") -> np.ndarray:
         rig = rig or LightingRig()
         u = _uniforms(mat, rig, size, up_axis)
         b64 = self._page.evaluate(
-            f"() => window.render({json.dumps(self._src)}, {size}, {json.dumps(u)})")
+            f"() => window.render({json.dumps(self._src)}, {size}, {json.dumps(u)}, {json.dumps(self._lut)})")
         px = np.frombuffer(base64.b64decode(b64), dtype=np.uint8).reshape(size, size, 4)
         return np.ascontiguousarray(px[::-1, :, :3])  # GL rows are bottom-up
 

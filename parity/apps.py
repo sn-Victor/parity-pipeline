@@ -26,6 +26,7 @@ MAYA_SCRIPT = os.path.join(REPO, "maya", "tests", "run_maya_checks.py")
 UNREAL_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_checks.py")
 UNREAL_LOOKDEV_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_lookdev.py")
 UNREAL_PLAYBLAST_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_playblast.py")
+UNREAL_DISPLAY_LUT_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_display_lut.py")
 MAYA_PLAYBLAST_SCRIPT = os.path.join(REPO, "maya", "tests", "run_maya_playblast.py")
 # Maya runs the Parity .ogsfx shader only on the OpenGL core profile
 MAYA_CORE_PROFILE = {"MAYA_VP2_DEVICE_OVERRIDE": "VirtualDeviceGLCore"}
@@ -284,6 +285,20 @@ def run_unreal_playblast(editor: str, usd: str, out: str, project_dir: str, size
     return _results(results, "Unreal", code, seconds, log)
 
 
+def run_unreal_display_lut(editor: str, out: str, project_dir: str, ev: float = 0.0,
+                           timeout: float = UNREAL_TIMEOUT) -> dict:
+    """Render the display-LUT measurement frame in Play-In-Editor: out/display_lut_frame.png."""
+    os.makedirs(out, exist_ok=True)
+    results = _fresh(os.path.join(out, "unreal_display_lut.json"))
+    log = os.path.join(out, "unreal_display_lut.log")
+    project = unreal_project(project_dir, unreal_version(editor))
+    env = app_env({"UE-LocalDataCachePath": f"{unreal_cache(project_dir)}/Local"})
+    cmd = unreal_command(editor, project, ["--out", out.replace("\\", "/"), "--ev", str(ev), "--quit"],
+                         UNREAL_DISPLAY_LUT_SCRIPT, keep_open=True)
+    code, seconds = _run(cmd, log, env, timeout)
+    return _results(results, "Unreal", code, seconds, log)
+
+
 UNREAL_EDIT_SCRIPT = os.path.join(REPO, "unreal", "tests", "run_unreal_edit.py")
 
 
@@ -324,7 +339,7 @@ def summary(app: str, results: dict, what: str = "cases") -> list[str]:
         if case.get("shading"):                        # a look-dev material: how far from the reference
             line += f"  shading ΔE2000 mean {case['shading']['mean_de']:.2f} p99 {case['shading']['p99_de']:.2f}"
             if case.get("final"):
-                line += f"  |  through Unreal's tonemapper: mean {case['final']['mean_de']:.2f}"
+                line += f"  |  Unreal's game frame: mean {case['final']['mean_de']:.2f}"
         lines.append(line)
         lines += [f"      {d}" for d in case.get("differences", [])[:25]]
         if case.get("status") == "ERROR":

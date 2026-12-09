@@ -190,6 +190,6 @@ def test_measured_look_dev_materials_dont_fail_the_run():
     assert apps.passed(results)
     lines = apps.summary("Unreal", results, "look-dev materials")
     assert lines[0] == "Unreal 5.8: 1 of 2 look-dev materials pass, 1 measured (1 s)"
-    assert lines[1].startswith("  [PASS] toon  shading ΔE2000 mean 0.10 p99 0.50") and "tonemapper: mean 9.00" in lines[1]
+    assert lines[1].startswith("  [PASS] toon  shading ΔE2000 mean 0.10 p99 0.50") and "game frame: mean 9.00" in lines[1]
     results["cases"]["toon"]["status"] = "FAIL"
     assert not apps.passed(results)

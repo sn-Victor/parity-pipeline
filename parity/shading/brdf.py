@@ -61,6 +61,14 @@ def hemi(direction, up, sky, ground):
     return lerp(ground, sky, t)
 
 
+def hemi_specular(direction, up, sky, ground, roughness):
+    """The hemisphere in a reflection: Parity_HemiSpecular."""
+    a = roughness * roughness
+    w = np.maximum(1.75 * a / (a + 0.33), 0.01)
+    t = smoothstep(-w, w, dot(direction, up))[..., None]
+    return lerp(ground, sky, t)
+
+
 def env_brdf_approx(spec_color, roughness, NoV):
     c0 = np.array([-1.0, -0.0275, -0.572, 0.022])
     c1 = np.array([1.0, 0.0425, 1.04, -0.04])
@@ -124,7 +132,7 @@ def shade_lit(N, V, L, up, light_color, sky, ground,
     R = reflect(-V, N)
     spec_dir = normalize(lerp(R, N, a[..., None]))
     ambient_diffuse = hemi(N, up, sky, ground) * diffuse_color
-    ambient_spec = hemi(spec_dir, up, sky, ground) * env_brdf_approx(spec_color, roughness, NoV)
+    ambient_spec = hemi_specular(spec_dir, up, sky, ground, roughness) * env_brdf_approx(spec_color, roughness, NoV)
     return direct + (ambient_diffuse + ambient_spec) * ao[..., None] + emissive
 
 
@@ -180,6 +188,16 @@ def shade(shading_model, N, V, L, up, light_color, sky, ground,
 
 
 def tonemap(hdr, exposure_ev):
+    """Linear colour -> sRGB display values: Unreal's display transform as
+    measured from a game frame (parity.shading.display), at exposure EV."""
+    from .display import display
+    return display(hdr, exposure_ev)
+
+
+def aces_fit(hdr, exposure_ev):
+    """The ACES filmic fit (Narkowicz 2015) the viewports used before the
+    measured transform. Kept for comparison: it is 5-6 dE2000 from Unreal's
+    game frame on real shots."""
     x = np.maximum(hdr * np.exp2(exposure_ev), 0.0)
     mapped = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14))
     return linear_to_srgb(mapped)

@@ -348,6 +348,9 @@ def cmd_review(args) -> int:
                       f" (log: {results.get('log')})")
                 return 1
             print(f"{app}: {len(results['frames'])} frame(s) in {results.get('seconds')} s", flush=True)
+            if results.get("camera_rest"):
+                print(f"{app}: the shot camera outside its sequence: {'; '.join(results['camera_rest'])}")
+                return 1
     rig = read_rig(stage)
     fps = stage.GetFramesPerSecond() or 24.0
     name = os.path.splitext(os.path.basename(args.file))[0]
@@ -355,9 +358,39 @@ def cmd_review(args) -> int:
     print(f"ΔE2000, Maya viewport vs Unreal shading: mean {summary['mean_de']:.2f} over {summary['frames']} "
           f"frames, worst {summary['worst_mean_de']:.2f} (frame {summary['worst_frame']})")
     if summary["final_mean_de"] is not None:
-        print(f"Unreal's final frame (its own tonemapper): mean {summary['final_mean_de']:.2f}")
+        print(f"Unreal's game frame: mean {summary['final_mean_de']:.2f}")
     print(f"video: {summary['video'] or 'not written (no ffmpeg: pip install imageio-ffmpeg)'}")
     print(f"frames: {os.path.join(out, 'review')}")
+    return 0
+
+
+def cmd_display_lut(args) -> int:
+    """Measure Unreal's display transform from a game frame and save it as the LUT atlas."""
+    import numpy as np
+    from PIL import Image
+
+    from . import apps
+    from .shading.display import load_lut, lut_from_frame, write_lut
+    out_dir = os.path.abspath(args.work)
+    frame = os.path.join(out_dir, "display_lut_frame.png")
+    if args.run:
+        editor = args.unreal or apps.find_unreal()
+        if not editor:
+            print("needs Unreal: UnrealEditor-Cmd not found")
+            return 1
+        print("Unreal: rendering the measurement frame in Play-In-Editor", flush=True)
+        results = apps.run_unreal_display_lut(editor, out_dir, args.unreal_project or os.path.join(out_dir, "_unreal_project"),
+                                              args.ev)
+        if results.get("error") or not os.path.exists(frame):
+            print(f"Unreal failed: {str(results.get('error', 'no frame')).strip().splitlines()[-1]} (log: {results.get('log')})")
+            return 1
+    lut = lut_from_frame(np.asarray(Image.open(frame).convert("RGB")))
+    if args.ev:
+        print(f"note: measured at EV {args.ev:g}; the viewports apply the rig's exposure before the LUT")
+    write_lut(lut, args.output)
+    shipped = load_lut()
+    print(f"wrote {args.output}: 33^3 LUT; largest difference from the shipped one "
+          f"{np.abs(load_lut.__wrapped__(args.output) - shipped).max() * 255:.1f}/255")
     return 0
 
 
@@ -511,6 +544,17 @@ def main(argv=None) -> int:
                    "reusing one keeps its compiled shaders")
     p.add_argument("--no-render", action="store_true", help="only rebuild the review from frames already there")
     p.set_defaults(fn=cmd_review)
+
+    p = sub.add_parser("display-lut", help="measure Unreal's display transform (exposure, tone curve, "
+                       "sRGB) from a game frame as the viewports' LUT")
+    p.add_argument("output", help="LUT atlas PNG to write (the shipped one: parity/data/unreal_display_lut.png)")
+    p.add_argument("--work", default="parity_display_lut", help="folder for the frame, log and Unreal project")
+    p.add_argument("--run", action="store_true", help="render the measurement frame in Unreal first")
+    p.add_argument("--ev", type=float, default=0.0, help="manual exposure for the measurement (default 0)")
+    p.add_argument("--unreal", help="the UnrealEditor-Cmd to render with")
+    p.add_argument("--unreal-project", help="Unreal project folder (default WORK/_unreal_project); use your "
+                   "game's project to measure its post-process settings")
+    p.set_defaults(fn=cmd_display_lut)
 
     p = sub.add_parser("edit", help="read an edit (OTIO, EDL) into a cut list; --run builds it in Unreal")
     p.add_argument("file", help="the edit: .otio, .edl, or anything OpenTimelineIO reads")

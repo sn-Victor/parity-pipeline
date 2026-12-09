@@ -36,16 +36,25 @@ def build_shot_sequence(stage: Usd.Stage, folder: str) -> unreal.LevelSequence:
     seq.set_playback_start(start)
     seq.set_playback_end(end + 1)
 
+    # The camera rests at the shot's first frame (transform and lens), so it frames
+    # the shot outside the sequence too: piloted in the editor, or in a game
+    # that hasn't started the sequence. Unreal's defaults would be rotation 0
+    # and a 35 mm lens.
     first = shot["frames"][0]
-    cam = actor_subsystem().spawn_actor_from_class(unreal.CineCameraActor, unreal.Vector(*first["location"]))
+    pitch, yaw, roll = first["rotation"]
+    cam = actor_subsystem().spawn_actor_from_class(unreal.CineCameraActor, unreal.Vector(*first["location"]),
+                                                   unreal.Rotator(roll=roll, pitch=pitch, yaw=yaw))
     cam.set_actor_label(f"{shot['shot']}_Camera")
     comp = cam.get_cine_camera_component()
     filmback = comp.get_editor_property("filmback")
     set_props(filmback, sensor_width=first["sensor_width_mm"], sensor_height=first["sensor_height_mm"])
-    set_props(comp, filmback=filmback)
+    set_props(comp, filmback=filmback, current_focal_length=first["focal_length_mm"])
     focus = comp.get_editor_property("focus_settings")
     set_props(focus, focus_method=unreal.CameraFocusMethod.MANUAL if first["fstop"] > 0
               else unreal.CameraFocusMethod.DISABLE)
+    if first["fstop"] > 0:
+        set_props(focus, manual_focus_distance=first["focus_distance_cm"])
+        set_props(comp, current_aperture=first["fstop"])
     set_props(comp, focus_settings=focus)
 
     cam_binding = seq.add_possessable(cam)

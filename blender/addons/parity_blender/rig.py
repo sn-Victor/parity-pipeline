@@ -103,8 +103,8 @@ def apply_rig(obj, rig: LightingRig) -> None:
 
 
 def setup_color_management(scene) -> list[str]:
-    """The Parity shader tonemaps itself (ACES fit + exposure, like the Maya
-    viewport), so Blender's view transform must only apply the sRGB encoding:
+    """The Parity shader applies the exposure and Unreal's display transform
+    itself (like the Maya viewport), so Blender's view transform must only apply the sRGB encoding:
     view 'Standard', no look, no exposure/gamma. This is the Blender equivalent
     of Maya's 'Raw' colour management for the OGSFX shader."""
     vs = scene.view_settings
