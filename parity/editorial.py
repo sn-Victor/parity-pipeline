@@ -160,6 +160,8 @@ def read_edit(path, shots_dir=None, fps: float | None = None) -> Edit:
                 usd = target
         name = Path(usd).stem if usd else (item.name or "").strip()
         usd = usd or _find_shot(name, shots_dir)
+        if usd:     # Unreal reads cut.json from its own working folder
+            usd = os.path.abspath(usd)
         cut = Cut(len(edit.cuts) + 1, name, usd, src_in, src_in + length, record, record + length, item.name or "")
         if usd is None:
             edit.problems.append(f"cut {cut.index}: no shot file for {name!r}")

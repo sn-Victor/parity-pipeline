@@ -1,5 +1,7 @@
 """parity.editorial: reading an edit (OpenTimelineIO, EDL) into the cut list
 Unreal's master sequence is built from, and the edit video."""
+import os
+
 import pytest
 
 from parity import apps
@@ -22,6 +24,13 @@ def test_the_sample_edl_reads_as_the_sample_cut(sample_dir):
     assert [(c.record_in, c.record_out) for c in edit.cuts] == [(0, 36), (36, 66), (66, 115)]
     assert all(c.usd and c.usd.endswith(f"{c.shot}.usda") for c in edit.cuts)
     assert [p.rsplit("\\", 1)[-1].rsplit("/", 1)[-1] for p in edit.shots()] == ["sh010.usda", "sh030.usda"]
+
+
+def test_a_relative_shots_folder_gives_absolute_shot_paths(sample_dir, monkeypatch):
+    """Unreal opens the cut list's shot files from its own working folder."""
+    monkeypatch.chdir(sample_dir)
+    edit = read_edit("edit/sq01_cut.edl", "shots", 24)
+    assert edit.cuts and all(os.path.isabs(c.usd) and os.path.isfile(c.usd) for c in edit.cuts)
 
 
 def test_a_missing_shot_and_frames_outside_a_shot_are_problems(sample_dir, tmp_path):
