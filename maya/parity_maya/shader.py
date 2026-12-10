@@ -168,7 +168,11 @@ def read_material(node: str, texture_root: str | None = None) -> ParityMaterial:
             path = _texture_path(node, key)
             if path:
                 if texture_root:
-                    path = os.path.relpath(path, texture_root).replace(os.sep, "/")
+                    try:
+                        path = os.path.relpath(path, texture_root)
+                    except ValueError:      # another drive (Windows): no relative path exists
+                        path = os.path.abspath(path)
+                    path = path.replace(os.sep, "/")
                 values[key] = path
         elif key == "normalConvention":
             values[key] = "directx" if cmds.getAttr(f"{node}.normalFlipGreen") > 0.5 else "opengl"

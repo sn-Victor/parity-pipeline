@@ -24,6 +24,7 @@ from parity.gamedata import read_game_data
 from parity.lighting import find_sun, read_rig
 from parity.materials import binding_targets, bound_material, read_material
 from parity.rebase import rebased_file
+from parity.schema import SHOT_LAYER_KEY
 
 from . import gamedata, lights, rig, shader
 
@@ -82,6 +83,9 @@ def unwrap_rotation_curves(curves) -> int:
                 cmds.keyframe(curve, edit=True, index=(i, i), absolute=True, valueChange=new)
                 moved += 1
     return moved
+
+
+SHOT_ATTRS = {"parityShot": "shot", "paritySequence": "sequence"}     # on the imported shot camera
 
 
 def import_usd(path: str) -> dict:
@@ -157,6 +161,14 @@ def import_usd(path: str) -> dict:
     cam = shot_camera(src, allow_single=False)
     if cam is not None and _node(str(cam.GetPath())):
         result["camera"] = _node(str(cam.GetPath()))
+        # the shot's name and sequence ride on its camera, so exporting the scene again keeps them
+        shot_data = src.GetRootLayer().customLayerData.get(SHOT_LAYER_KEY, {})
+        for attr, key in SHOT_ATTRS.items():
+            if shot_data.get(key):
+                if not cmds.attributeQuery(attr, node=result["camera"], exists=True):
+                    cmds.addAttr(result["camera"], longName=attr, dataType="string")
+                cmds.setAttr(f"{result['camera']}.{attr}", shot_data[key], type="string")
+                result[key] = shot_data[key]
     if src.HasAuthoredTimeCodeRange():
         cmds.playbackOptions(minTime=src.GetStartTimeCode(), maxTime=src.GetEndTimeCode())
     print(f"[Parity] imported {path}: {result}")

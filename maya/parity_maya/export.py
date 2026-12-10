@@ -99,6 +99,14 @@ def export_usd(path: str, selection: bool = True, shot: str | None = None, seque
     for p in preflight(cfg):
         cmds.warning(f"Parity preflight: {p}")
 
+    if not selection and not (shot or sequence or camera):
+        # a shot imported with parity_maya.importer: its camera carries the shot's name and sequence
+        tagged = sorted(set(cmds.ls("*.parityShot", objectsOnly=True, long=True) or []))
+        if tagged:
+            camera = tagged[0]
+            shot = cmds.getAttr(f"{camera}.parityShot")
+            if cmds.attributeQuery("paritySequence", node=camera, exists=True):
+                sequence = cmds.getAttr(f"{camera}.paritySequence")
     roots = cmds.ls(selection=True, long=True, type="transform") if selection else \
         cmds.ls(assemblies=True, long=True, type="transform")
     # never export Maya's persp/top/front/side cameras

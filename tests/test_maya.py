@@ -40,7 +40,8 @@ def maya_results(request, tmp_path_factory):
 TESTS = ["maya_materials_reach_unreal_as_maya_shows_them", "parity_materials_keep_their_per_face_assignments",
          "arnold_and_openpbr_materials_reach_unreal_as_maya_shows_them",
          "colours_in_a_rec709_scene_reach_unreal_unchanged", "rotation_keys_turn_the_way_the_file_does",
-         "qt_game_data_panel_writes_and_reads_the_contract", "area_lights_reach_unreal_at_their_size"]
+         "an_imported_shot_exports_again_as_the_same_shot", "qt_game_data_panel_writes_and_reads_the_contract",
+         "area_lights_reach_unreal_at_their_size"]
 
 
 @pytest.mark.parametrize("name", TESTS)

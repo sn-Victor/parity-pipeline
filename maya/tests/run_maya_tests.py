@@ -393,6 +393,43 @@ def rotation_keys_turn_the_way_the_file_does():
 
 
 @test
+def an_imported_shot_exports_again_as_the_same_shot():
+    """Import a shot, export the scene with no options: the same shot name,
+    sequence and camera reach Unreal (they ride on the imported camera). And a
+    texture on another drive than the output keeps an absolute path instead of
+    failing (Windows has no relative path across drives)."""
+    from parity.config import ProjectConfig
+    from parity.manifest import build_manifest, diff_manifests
+    from parity_maya import export, importer, shader
+    fresh_scene()
+    cube = cmds.polyCube(name="Crate", width=100, height=100, depth=100)[0]
+    shader.create_material("MI_Crate", assign_to=[cube], baseColor=(0.6, 0.4, 0.2))
+    cam = cmds.camera(name="ShotCam")[0]
+    cmds.setAttr(f"{cam}.translate", 0, 50, 600)
+    first = os.path.join(OUT, "shot_first.usda")
+    export.export_usd(first, selection=False, shot="sh042", sequence="sq09", camera=cam, frame_range=(1001, 1010))
+    fresh_scene()
+    importer.import_usd(first)
+    again = os.path.join(OUT, "shot_again.usda")
+    export.export_usd(again, selection=False, frame_range=(1001, 1010))
+    a, b = Usd.Stage.Open(first), Usd.Stage.Open(again)
+    problems = diff_manifests(build_manifest(a, ProjectConfig()), build_manifest(b, ProjectConfig()))
+    shot = dict(b.GetRootLayer().customLayerData.get("parity", {}))
+    if (shot.get("shot"), shot.get("sequence")) != ("sh042", "sq09"):
+        problems.append(f"re-export's shot data {shot}")
+    # another drive than the texture
+    tex = texture("drive_check", [[(200, 100, 50)]])
+    node = next(iter(shader.all_materials()), None)
+    if node:
+        shader.set_value(node, "baseColorTexture", tex)
+        other = "Z:/" if os.path.splitdrive(tex)[0].upper() != "Z:" else "Y:/"
+        got = shader.read_material(node, texture_root=other).get("baseColorTexture")
+        if os.path.normcase(os.path.abspath(got)) != os.path.normcase(os.path.abspath(tex)):
+            problems.append(f"texture on another drive: {got!r}, not {tex!r}")
+    return problems, {"shot": shot}
+
+
+@test
 def qt_game_data_panel_writes_and_reads_the_contract():
     """Parity > Game Data in Qt: the form writes the selection's game data,
     reads it back, refuses a value the validator would reject, and its Validate
