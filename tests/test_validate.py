@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from pxr import Sdf, Usd, UsdGeom
 
@@ -81,6 +83,16 @@ def test_cli_exit_codes_and_reports(sample_dir, tmp_path):
                  "--json", str(tmp_path / "r.json")]) == 0
     assert "PASSED" in (tmp_path / "r.html").read_text()
     assert main(["validate", str(sample_dir / BROKEN)]) == 1
+
+
+def test_reports_are_utf8_as_the_html_declares(sample_dir, tmp_path):
+    """The broken shot's prim Pièce_01: on Windows the default encoding garbled it."""
+    main(["validate", str(sample_dir / BROKEN), "--html", str(tmp_path / "r.html"), "--json", str(tmp_path / "r.json")])
+    html = (tmp_path / "r.html").read_bytes().decode("utf-8")
+    assert 'charset="utf-8"' in html.lower() or "charset=utf-8" in html.lower()
+    assert "Pièce_01" in html
+    issues = json.loads((tmp_path / "r.json").read_bytes().decode("utf-8"))["issues"]
+    assert any("Pièce_01" in str(i) for i in issues)
 
 
 def test_wrong_units_are_an_error_and_the_fix_rescales_the_data(tmp_path):

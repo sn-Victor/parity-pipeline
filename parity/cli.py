@@ -72,9 +72,9 @@ def cmd_validate(args) -> int:
         report = validate(stage, cfg, select=args.select, ignore=args.ignore)
         print("\nAfter fixes: " + ("PASSED  " if report.ok else "FAILED  ") + report.summary())
     if args.json:
-        Path(args.json).write_text(report.to_json())
+        Path(args.json).write_text(report.to_json(), encoding="utf-8")
     if args.html:
-        Path(args.html).write_text(report.to_html())
+        Path(args.html).write_text(report.to_html(), encoding="utf-8")
     return 0 if report.ok else 1
 
 
@@ -115,7 +115,7 @@ def cmd_bake_shot(args) -> int:
     data = bake_shot(_open(args.file))
     text = json.dumps(data, indent=1)
     if args.output:
-        Path(args.output).write_text(text)
+        Path(args.output).write_text(text, encoding="utf-8")
         print(f"wrote {args.output}: {len(data['frames'])} frames of {data['camera']}")
     else:
         print(text)
@@ -165,7 +165,7 @@ def cmd_compare(args) -> int:
         save_png(heatmap(result.de_map), args.heatmap)
         print(f"heatmap: {args.heatmap}")
     if args.json:
-        Path(args.json).write_text(json.dumps(result.as_dict(), indent=2))
+        Path(args.json).write_text(json.dumps(result.as_dict(), indent=2), encoding="utf-8")
     return 0 if result.passed else 1
 
 
@@ -199,7 +199,7 @@ def cmd_manifest(args) -> int:
     stage = _open(args.file)
     text = manifest_json(build_manifest(stage, _config(args, args.file), include_shot=not args.no_shot))
     if args.output:
-        Path(args.output).write_text(text)
+        Path(args.output).write_text(text, encoding="utf-8")
         print(f"wrote {args.output}")
     else:
         print(text)
